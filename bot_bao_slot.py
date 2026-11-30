@@ -1,19 +1,22 @@
 import html
 import json
-import os
+import random
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
 
 # ================= ĐIỀN THÔNG TIN CỦA BẠN =================
-BOT_TOKEN = "9000418033:AAEY79absnMrvW7XvCUKTVTTLM2wixz-"
+BOT_TOKEN = "9000418033:AAEY79absnMrvW7XvCUKTVTTLM2wixz-q0c"
 CHAT_ID = "5883664917"
 COOKIE = "PHPSESSID=pk9cesgfmjbs09jgfdk15bu3es"
 # ============================================================
 
 URL_DANH_SACH = "https://doantn.iuh.edu.vn/doanvien.html@211@Tra-cuu"
+CHU_KY_QUET = 20          # Quét mỗi 20 giây (siêu nhanh!)
+THOI_GIAN_CHAY = 330      # Chạy liên tục 5.5 phút (330 giây) mỗi phiên rồi lưu trạng thái
 FILE_TRANG_THAI = Path("trang_thai.json")
 
 def lay_hoat_dong():
@@ -55,11 +58,14 @@ def lay_hoat_dong():
     return ket_qua
 
 def gui_tin(noi_dung):
-    requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-        json={"chat_id": CHAT_ID, "text": noi_dung, "parse_mode": "HTML", "disable_web_page_preview": True},
-        timeout=20,
-    )
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            json={"chat_id": CHAT_ID, "text": noi_dung, "parse_mode": "HTML", "disable_web_page_preview": True},
+            timeout=15,
+        )
+    except Exception:
+        pass
 
 def main():
     try:
@@ -67,41 +73,51 @@ def main():
     except Exception:
         trang_thai = {}
 
-    try:
-        ds = lay_hoat_dong()
-        moi = {}
-        for hd in ds:
-            truoc = trang_thai.get(hd["id"])
-            tieu_de = None
-            if truoc is None:
-                tieu_de = "🆕 <b>IUH ĐRL — HOẠT ĐỘNG MỚI</b>"
-            elif truoc <= 0 < hd["con_cho"]:
-                tieu_de = "🟢 <b>IUH ĐRL — VỪA CÓ SLOT TRỐNG</b>"
+    bat_dau = time.time()
+    da_bao_cao_gio = False
 
-            if tieu_de:
-                icon_cho = "🟢" if hd["con_cho"] > 0 else "🔴"
-                tin = (
-                    f"{tieu_de}\n\n"
-                    f"📌 {html.escape(hd['ten'])}\n\n"
-                    f"{icon_cho} <b>Còn chỗ: {hd['con_cho']}</b>\n\n"
-                    f"👉 <a href='{URL_DANH_SACH}'>Bấm vào đây để đăng ký ngay</a>"
+    while time.time() - bat_dau < THOI_GIAN_CHAY:
+        try:
+            ds = lay_hoat_dong()
+            moi = {}
+            for hd in ds:
+                truoc = trang_thai.get(hd["id"])
+                tieu_de = None
+                if truoc is None:
+                    tieu_de = "🆕 <b>IUH ĐRL — HOẠT ĐỘNG MỚI</b>"
+                elif truoc <= 0 < hd["con_cho"]:
+                    tieu_de = "🟢 <b>IUH ĐRL — VỪA CÓ SLOT TRỐNG</b>"
+
+                if tieu_de:
+                    icon_cho = "🟢" if hd["con_cho"] > 0 else "🔴"
+                    tin = (
+                        f"{tieu_de}\n\n"
+                        f"📌 {html.escape(hd['ten'])}\n\n"
+                        f"{icon_cho} <b>Còn chỗ: {hd['con_cho']}</b>\n\n"
+                        f"👉 <a href='{URL_DANH_SACH}'>Bấm vào đây để đăng ký ngay</a>"
+                    )
+                    gui_tin(tin)
+                moi[hd["id"]] = hd["con_cho"]
+
+            trang_thai = moi
+            FILE_TRANG_THAI.write_text(json.dumps(trang_thai, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # Gửi báo cáo định kỳ mỗi đầu tiếng (phút 00-05)
+            if datetime.now().minute < 5 and not da_bao_cao_gio:
+                tong_cho = sum(h["con_cho"] for h in ds)
+                icon_cho = "🟢" if tong_cho > 0 else "🔴"
+                gui_tin(
+                    f"📊 <b>IUH ĐRL — BÁO CÁO ĐỊNH KỲ</b>\n\n"
+                    f"🟢 Bot chạy 24/7 trên Cloud • Quét mỗi {CHU_KY_QUET}s\n\n"
+                    f"📋 <b>{len(ds)} hoạt động</b> | {icon_cho} <b>Còn chỗ: {tong_cho}</b>"
                 )
-                gui_tin(tin)
-            moi[hd["id"]] = hd["con_cho"]
+                da_bao_cao_gio = True
 
-        FILE_TRANG_THAI.write_text(json.dumps(moi, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as e:
+            gui_tin(f"⚠️ <b>Lỗi Bot ĐRL:</b> {e}")
+            break  # Dừng phiên nếu cookie hết hạn để tránh spam cảnh báo
 
-        # Gửi báo cáo định kỳ vào đầu mỗi tiếng (phút 00 đến 05)
-        if datetime.now().minute < 5:
-            tong_cho = sum(h["con_cho"] for h in ds)
-            icon_cho = "🟢" if tong_cho > 0 else "🔴"
-            gui_tin(
-                f"📊 <b>IUH ĐRL — BÁO CÁO ĐỊNH KỲ</b>\n\n"
-                f"🟢 Bot đang chạy 24/7 trên GitHub • Quét mỗi 5 phút\n\n"
-                f"📋 <b>{len(ds)} hoạt động</b> | {icon_cho} <b>Còn chỗ: {tong_cho}</b>"
-            )
-    except Exception as e:
-        gui_tin(f"⚠️ <b>Lỗi Bot ĐRL:</b> {e}")
+        time.sleep(CHU_KY_QUET + random.uniform(0, 3))
 
 if __name__ == "__main__":
     main()
