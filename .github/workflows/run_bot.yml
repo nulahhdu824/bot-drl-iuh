@@ -1,0 +1,27 @@
+name: Bot San Diem Ren Luyen
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests beautifulsoup4
+      - run: python bot_bao_slot.py
+      - name: Luu trang thai
+        run: |
+          git config user.name "Bot"
+          git config user.email "bot@github.com"
+          git add trang_thai.json
+          git commit -m "Cap nhat trang thai" || exit 0
+          git push
