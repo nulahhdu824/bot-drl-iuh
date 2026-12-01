@@ -2,30 +2,37 @@ name: Bot San Diem Ren Luyen
 
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '*/6 * * * *'
   workflow_dispatch:
-
-concurrency:
-  group: bot-drl-group
-  cancel-in-progress: false
-
-permissions:
-  contents: write
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Tai code
+        uses: actions/checkout@v4
+
+      - name: Cai Python
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - run: pip install requests beautifulsoup4
-      - run: python bot_bao_slot.py
-      - name: Luu trang thai
+          python-version: '3.10'
+
+      - name: Cai thu vien
+        run: pip install requests beautifulsoup4 ddddocr pillow
+
+      - name: Chay bot quet slot
+        env:
+          IUH_USER: ${{ secrets.IUH_USER }}
+          IUH_PASS: ${{ secrets.IUH_PASS }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: python bot_bao_slot.py
+
+      - name: Luu trang thai va phien dang nhap
         run: |
-          git config user.name "Bot"
-          git config user.email "bot@github.com"
+          git config --global user.name "GitHub Action"
+          git config --global user.email "action@github.com"
           git add trang_thai.json
           git commit -m "Cap nhat trang thai" || exit 0
           git push
