@@ -44,17 +44,18 @@ def gui_tin(noi_dung):
 
 
 def dang_nhap_tu_dong(session):
-    """Tự động tải trang login, lấy đủ input ẩn, giải Captcha 5 ký tự và đăng nhập"""
+    """Tự động tải trang login, giải Captcha chuẩn xác và đăng nhập"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
-    for lan_thu in range(1, 8):
+    ocr.set_ranges(6)  # Giới hạn chỉ đọc chữ cái và chữ số (0-9, a-z, A-Z)
+
+    for lan_thu in range(1, 16):
         try:
             session.cookies.clear()
             login_page = session.get(URL_LOGIN, timeout=20)
             login_page.encoding = "utf-8"
 
-            # Lấy tất cả input ẩn (nếu có) trong form frmLogin
             soup = BeautifulSoup(login_page.text, "html.parser")
             payload = {}
             form = soup.find("form", {"id": "frmLogin"})
@@ -65,9 +66,13 @@ def dang_nhap_tu_dong(session):
                         payload[name] = inp.get("value", "")
 
             img_res = session.get(URL_CAPTCHA, timeout=20)
+            if len(img_res.content) < 100:
+                time.sleep(1)
+                continue
+
             ma_captcha = ocr.classification(img_res.content).strip()
             ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", ma_captcha)[:5]
-            if len(ma_captcha) < 4:
+            if len(ma_captcha) != 5:
                 continue
 
             payload.update({
@@ -84,9 +89,9 @@ def dang_nhap_tu_dong(session):
                 return session.cookies.get("PHPSESSID", "")
         except Exception:
             pass
-        time.sleep(2)
+        time.sleep(1.5)
 
-    raise RuntimeError("Không thể tự động đăng nhập sau 7 lần thử giải Captcha!")
+    raise RuntimeError("Không thể tự động đăng nhập sau 15 lần thử giải Captcha!")
 
 
 def lay_hoat_dong(session):
