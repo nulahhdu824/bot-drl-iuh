@@ -44,11 +44,12 @@ def gui_tin(noi_dung):
 
 
 def dang_nhap_tu_dong(session):
-    """Tự động tải trang login, giải Captcha chuẩn xác và đăng nhập"""
+    """Tự động tải trang login, giải Captcha và báo rõ lý do nếu thất bại"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
-    ocr.set_ranges(6)  # Giới hạn chỉ đọc chữ cái và chữ số (0-9, a-z, A-Z)
+    ocr.set_ranges(6)
+    ly_do_cuoi = "Không rõ phản hồi từ máy chủ"
 
     for lan_thu in range(1, 16):
         try:
@@ -59,20 +60,21 @@ def dang_nhap_tu_dong(session):
             soup = BeautifulSoup(login_page.text, "html.parser")
             payload = {}
             form = soup.find("form", {"id": "frmLogin"})
-            if form:
-                for inp in form.find_all("input"):
-                    name = inp.get("name")
-                    if name:
-                        payload[name] = inp.get("value", "")
-
-            img_res = session.get(URL_CAPTCHA, timeout=20)
-            if len(img_res.content) < 100:
-                time.sleep(1)
+            if not form:
+                ly_do_cuoi = f"Không tìm thấy form đăng nhập (HTTP {login_page.status_code})"
+                time.sleep(1.5)
                 continue
 
+            for inp in form.find_all("input"):
+                name = inp.get("name")
+                if name:
+                    payload[name] = inp.get("value", "")
+
+            img_res = session.get(URL_CAPTCHA, timeout=20)
             ma_captcha = ocr.classification(img_res.content).strip()
             ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", ma_captcha)[:5]
             if len(ma_captcha) != 5:
+                ly_do_cuoi = f"OCR đọc thiếu ký tự: '{ma_captcha}'"
                 continue
 
             payload.update({
@@ -81,17 +83,26 @@ def dang_nhap_tu_dong(session):
                 "security_code": ma_captcha,
                 "btLogin": "Đăng nhập",
             })
-            session.post(URL_LOGIN, data=payload, timeout=20)
+            res_post = session.post(URL_LOGIN, data=payload, timeout=20)
+            res_post.encoding = "utf-8"
 
             check = session.get(URL_DANH_SACH, timeout=20)
             check.encoding = "utf-8"
             if "Hoạt động(T/gia)" in check.text:
                 return session.cookies.get("PHPSESSID", "")
-        except Exception:
-            pass
+
+            # Bắt thông báo lỗi trực tiếp từ trang web nếu đăng nhập trượt
+            soup_err = BeautifulSoup(res_post.text, "html.parser")
+            alert = soup_err.find(class_=re.compile(r"alert|error|danger|warning|msg", re.I))
+            if alert and alert.get_text(strip=True):
+                ly_do_cuoi = f"Web báo: {alert.get_text(strip=True)} (Captcha đọc: {ma_captcha})"
+            else:
+                ly_do_cuoi = f"Vẫn ở trang login (Captcha đọc: {ma_captcha})"
+        except Exception as e:
+            ly_do_cuoi = f"Lỗi kết nối: {e}"
         time.sleep(1.5)
 
-    raise RuntimeError("Không thể tự động đăng nhập sau 15 lần thử giải Captcha!")
+    raise RuntimeError(f"Đăng nhập thất bại sau 15 lần! Chi tiết: {ly_do_cuoi}")
 
 
 def lay_hoat_dong(session):
