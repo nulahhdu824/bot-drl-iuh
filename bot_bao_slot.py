@@ -22,8 +22,8 @@ URL_LOGIN = f"{URL_BASE}/login.html"
 URL_CAPTCHA = f"{URL_BASE}/components/com_contact/captcha.php"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
-CHU_KY_QUET = 20          # Quét mỗi 20 giây
-THOI_GIAN_CHAY = 330      # Chạy liên tục 5.5 phút mỗi phiên
+CHU_KY_QUET = 10          # Quét siêu tốc mỗi 10 giây
+THOI_GIAN_CHAY = 280      # Chạy 4 phút 40 giây để khớp nhịp 5 phút
 FILE_TRANG_THAI = Path("trang_thai.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
