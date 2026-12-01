@@ -1,4 +1,3 @@
-import base64
 import html
 import json
 import os
@@ -6,10 +5,12 @@ import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 import ddddocr
 import requests
 from bs4 import BeautifulSoup
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 # ================= CẤU HÌNH TỰ ĐỘNG =================
@@ -24,7 +25,7 @@ URL_LOGIN = f"{URL_BASE}/login.html"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây
-THOI_GIAN_CHAY = 420      # Chạy 7 phút mỗi phiên (khớp lịch 10 phút)
+THOI_GIAN_CHAY = 500      # Chạy 8 phút 20 giây mỗi phiên (khớp lịch 10 phút)
 FILE_TRANG_THAI = Path("trang_thai.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
@@ -45,27 +46,18 @@ def gui_tin(noi_dung):
         pass
 
 
-def trich_xuat_anh_captcha(page):
-    """Trích xuất trực tiếp dữ liệu ảnh gốc của thẻ img Captcha lên nền trắng"""
-    data_url = page.evaluate("""() => {
-        const img = document.querySelector("img[src*='captcha']");
-        if (!img || !img.complete || img.naturalWidth === 0) return "";
-        const canvas = document.createElement("canvas");
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        const ctx = canvas.getContext("2d");
-        ctx.fillStyle = "#FFFFFF";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0);
-        return canvas.toDataURL("image/png");
-    }""")
-    if not data_url or "," not in data_url:
-        return b""
-    return base64.b64decode(data_url.split(",", 1)[1])
+def ghep_nen_trang(img_bytes):
+    """Ghép nền trắng tuyệt đối cho ảnh PNG trong suốt để OCR đọc chuẩn 100%"""
+    im = Image.open(BytesIO(img_bytes)).convert("RGBA")
+    bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+    out = Image.alpha_composite(bg, im).convert("RGB")
+    buf = BytesIO()
+    out.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def dang_nhap_bang_trinh_duyet(page):
-    """Lấy ảnh Captcha gốc, giải mã và đăng nhập tự động"""
+    """Tải trang login, ghép nền trắng cho Captcha, giải mã và đăng nhập"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
@@ -80,12 +72,11 @@ def dang_nhap_bang_trinh_duyet(page):
                 timeout=10000,
             )
 
-            img_bytes = trich_xuat_anh_captcha(page)
-            if not img_bytes:
-                ly_do_cuoi = "Không trích xuất được dữ liệu ảnh Captcha"
-                continue
+            img_el = page.locator("img[src*='captcha']").first
+            raw_png = img_el.screenshot(type="png")
+            clean_png = ghep_nen_trang(raw_png)
 
-            raw_text = ocr.classification(img_bytes).strip()
+            raw_text = ocr.classification(clean_png).strip()
             ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", raw_text)[:5]
             if len(ma_captcha) != 5:
                 ly_do_cuoi = f"OCR đọc chưa đủ 5 ký tự: '{raw_text}'"
