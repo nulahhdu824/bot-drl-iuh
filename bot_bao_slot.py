@@ -27,6 +27,7 @@ URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây
 THOI_GIAN_CHAY = 500      # Chạy 8 phút 20 giây mỗi phiên (khớp lịch 10 phút)
+BAO_CAO_MOI_GIO = 1       # Gửi báo cáo định kỳ mỗi 1 tiếng (đổi thành 2 hoặc 3 nếu muốn thưa hơn)
 FILE_TRANG_THAI = Path("trang_thai.json")
 FILE_COOKIE = Path("cookies.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
@@ -48,7 +49,6 @@ def gui_tin(noi_dung):
 
 
 def xu_ly_anh_captcha(img_bytes):
-    """Ghép nền trắng, phóng to 2.5x và tăng độ tương phản để OCR đọc chuẩn ngay lần đầu"""
     im = Image.open(BytesIO(img_bytes)).convert("RGBA")
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
     out = Image.alpha_composite(bg, im).convert("L")
@@ -60,7 +60,6 @@ def xu_ly_anh_captcha(img_bytes):
 
 
 def trich_xuat_anh_captcha(page):
-    """Lấy ảnh trực tiếp từ thẻ img trên trình duyệt bằng Canvas"""
     data_url = page.evaluate("""() => {
         const img = document.querySelector("img[src*='captcha']");
         if (!img || !img.complete || img.naturalWidth === 0) return "";
@@ -79,7 +78,6 @@ def trich_xuat_anh_captcha(page):
 
 
 def dang_nhap_sach(browser):
-    """Mỗi lần thử tạo một Context trình duyệt sạch hoàn toàn để tránh bị WAF chặn session"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
@@ -186,7 +184,7 @@ def tao_bao_cao_dinh_ky(ds):
 
     return (
         f"Em mời anh Đức lụm slot drl ạ\n"
-        f"📊 <b>IUH ĐRL — BÁO CÁO ĐỊNH KỲ</b> <i>(1 tiếng / lần)</i>\n\n"
+        f"📊 <b>IUH ĐRL — BÁO CÁO ĐỊNH KỲ</b> <i>({BAO_CAO_MOI_GIO} tiếng / lần)</i>\n\n"
         f"⏰ {gio_vn:%H:%M • %d/%m/%Y}\n\n"
         f"🟢 Bot hoạt động bình thường • Quét mỗi {CHU_KY_QUET}s\n\n"
         f"📋 <b>{so_hd} hoạt động</b> | {icon_cho} <b>Còn chỗ: {tong_cho}</b>\n\n"
@@ -199,11 +197,12 @@ def main():
     try:
         du_lieu = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
         trang_thai = du_lieu.get("hoat_dong", du_lieu) if isinstance(du_lieu, dict) else {}
+        lan_bao_cuoi = float(du_lieu.get("lan_bao_cuoi", 0)) if isinstance(du_lieu, dict) else 0.0
     except Exception:
         trang_thai = {}
+        lan_bao_cuoi = 0.0
 
     bat_dau = time.time()
-    da_bao_cao_gio = False
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -224,7 +223,6 @@ def main():
                     page.goto(URL_DANH_SACH, wait_until="networkidle", timeout=25000)
                     noi_dung = page.content()
                 except Exception:
-                    # Nếu trang đang tự chuyển hướng hoặc lag mạng 1 nhịp, đợi 3s rồi thử lại nhịp sau
                     time.sleep(3)
                     continue
 
@@ -254,14 +252,21 @@ def main():
                     moi[hd["id"]] = hd["con_cho"]
 
                 trang_thai = moi
+
+                # Chỉ gửi báo cáo định kỳ khi đã trôi qua đủ số tiếng cấu hình (BAO_CAO_MOI_GIO)
+                hien_tai = time.time()
+                if hien_tai - lan_bao_cuoi >= BAO_CAO_MOI_GIO * 3600:
+                    gui_tin(tao_bao_cao_dinh_ky(ds))
+                    lan_bao_cuoi = hien_tai
+
                 FILE_TRANG_THAI.write_text(
-                    json.dumps({"hoat_dong": trang_thai}, ensure_ascii=False, indent=2),
+                    json.dumps(
+                        {"hoat_dong": trang_thai, "lan_bao_cuoi": lan_bao_cuoi},
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
                     encoding="utf-8",
                 )
-
-                if datetime.now(MUI_GIO_VN).minute < 50 and not da_bao_cao_gio:
-                    gui_tin(tao_bao_cao_dinh_ky(ds))
-                    da_bao_cao_gio = True
 
                 time.sleep(CHU_KY_QUET + random.uniform(0, 3))
         except Exception as e:
