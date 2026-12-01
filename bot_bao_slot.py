@@ -1,40 +1,103 @@
 import html
 import json
+import os
 import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import ddddocr
 import requests
 from bs4 import BeautifulSoup
 
-# ================= ĐIỀN THÔNG TIN CỦA BẠN =================
-BOT_TOKEN = "9000418033:AAEY79absnMrvW7XvCUKTVTTLM2wixz-q0c"
+# ================= CẤU HÌNH TỰ ĐỘNG =================
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 CHAT_ID = "5883664917"
-COOKIE = "PHPSESSID=2a3knkb0afaj3gkk9alfi1sfmo"
-# ============================================================
+IUH_USER = os.environ.get("IUH_USER", "")
+IUH_PASS = os.environ.get("IUH_PASS", "")
+# ====================================================
 
-URL_DANH_SACH = "https://doantn.iuh.edu.vn/doanvien.html@211@Tra-cuu"
+URL_BASE = "https://doantn.iuh.edu.vn"
+URL_LOGIN = f"{URL_BASE}/login.html"
+URL_CAPTCHA = f"{URL_BASE}/components/com_contact/captcha.php"
+URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
+
 CHU_KY_QUET = 20          # Quét mỗi 20 giây
 THOI_GIAN_CHAY = 330      # Chạy liên tục 5.5 phút mỗi phiên
 FILE_TRANG_THAI = Path("trang_thai.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
+ocr = ddddocr.DdddOcr(show_ad=False)
 
-def lay_hoat_dong():
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/158.0.0.0",
-        "Referer": "https://doantn.iuh.edu.vn/login.html",
-        "Cookie": COOKIE,
-    }
-    r = requests.get(URL_DANH_SACH, headers=headers, timeout=20)
+
+def gui_tin(noi_dung):
+    if not BOT_TOKEN:
+        return
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            json={"chat_id": CHAT_ID, "text": noi_dung, "parse_mode": "HTML", "disable_web_page_preview": True},
+            timeout=15,
+        )
+    except Exception:
+        pass
+
+
+def dang_nhap_tu_dong(session):
+    """Tự động tải ảnh Captcha, giải mã 5 ký tự và đăng nhập lấy PHPSESSID mới"""
+    for lan_thu in range(1, 6):
+        try:
+            session.cookies.clear()
+            session.get(URL_LOGIN, timeout=20)
+            img_res = session.get(URL_CAPTCHA, timeout=20)
+            ma_captcha = ocr.classification(img_res.content).strip()
+
+            # Lọc chỉ giữ chữ và số, lấy đúng 5 ký tự
+            ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", ma_captcha)[:5]
+            if len(ma_captcha) < 4:
+                continue
+
+            payload = {
+                "mssv": IUH_USER,
+                "password": IUH_PASS,
+                "security_code": ma_captcha,
+                "btLogin": "",
+            }
+            res = session.post(URL_LOGIN, data=payload, timeout=20)
+            res.encoding = "utf-8"
+
+            # Kiểm tra đăng nhập thành công bằng cách vào trang Tra cứu
+            check = session.get(URL_DANH_SACH, timeout=20)
+            check.encoding = "utf-8"
+            if "Hoạt động(T/gia)" in check.text:
+                phpsessid = session.cookies.get("PHPSESSID", "")
+                return phpsessid
+        except Exception:
+            pass
+        time.sleep(2)
+
+    raise RuntimeError("Không thể tự động đăng nhập sau 5 lần thử giải Captcha. Kiểm tra lại MSSV/Mật khẩu!")
+
+
+def lay_hoat_dong(session):
+    r = session.get(URL_DANH_SACH, timeout=20)
     r.raise_for_status()
     r.encoding = "utf-8"
 
+    # Nếu phiên hết hạn -> tự động đăng nhập lại ngay lập tức
     if "Hoạt động(T/gia)" not in r.text:
-        raise RuntimeError("Cookie PHPSESSID đã hết hạn!")
+        phpsessid_moi = dang_nhap_tu_dong(session)
+        r = session.get(URL_DANH_SACH, timeout=20)
+        r.encoding = "utf-8"
+        if "Hoạt động(T/gia)" not in r.text:
+            raise RuntimeError("Cookie hết hạn và tự đăng nhập lại thất bại!")
+        return phan_tich_bang(r.text), phpsessid_moi
 
-    soup = BeautifulSoup(r.text, "html.parser")
+    return phan_tich_bang(r.text), session.cookies.get("PHPSESSID", "")
+
+
+def phan_tich_bang(html_text):
+    soup = BeautifulSoup(html_text, "html.parser")
     target_table = next((t for t in soup.find_all("table") if "Hoạt động(T/gia)" in t.get_text()), None)
     if not target_table:
         return []
@@ -51,24 +114,13 @@ def lay_hoat_dong():
             elif "đã đủ số lượng" not in trang_thai.lower():
                 con_cho = 1
 
-            hd_id = re.sub(r"\(\d+\s*/\s*\d+\)", "", ten_hd).strip()
+            hd_id = re.sub(r"\(\d+\s*/\s*(\d+)\)", "", ten_hd).strip()
             ket_qua.append({
                 "id": hd_id,
                 "ten": f"{ten_hd} ({diem}đ - Hạn: {han_dk})",
                 "con_cho": con_cho,
             })
     return ket_qua
-
-
-def gui_tin(noi_dung):
-    try:
-        requests.post(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-            json={"chat_id": CHAT_ID, "text": noi_dung, "parse_mode": "HTML", "disable_web_page_preview": True},
-            timeout=15,
-        )
-    except Exception:
-        pass
 
 
 def tao_bao_cao_dinh_ky(ds):
@@ -97,16 +149,32 @@ def tao_bao_cao_dinh_ky(ds):
 
 def main():
     try:
-        trang_thai = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
+        du_lieu = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
+        # Hỗ trợ tương thích với file trang_thai.json cũ
+        if "hoat_dong" in du_lieu:
+            trang_thai = du_lieu["hoat_dong"]
+            saved_cookie = du_lieu.get("phpsessid", "")
+        else:
+            trang_thai = du_lieu
+            saved_cookie = ""
     except Exception:
         trang_thai = {}
+        saved_cookie = ""
+
+    session = requests.Session()
+    session.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/158.0.0.0",
+        "Referer": URL_LOGIN,
+    })
+    if saved_cookie:
+        session.cookies.set("PHPSESSID", saved_cookie, domain="doantn.iuh.edu.vn")
 
     bat_dau = time.time()
     da_bao_cao_gio = False
 
     while time.time() - bat_dau < THOI_GIAN_CHAY:
         try:
-            ds = lay_hoat_dong()
+            ds, current_cookie = lay_hoat_dong(session)
             moi = {}
             for hd in ds:
                 truoc = trang_thai.get(hd["id"])
@@ -128,9 +196,9 @@ def main():
                 moi[hd["id"]] = hd["con_cho"]
 
             trang_thai = moi
-            FILE_TRANG_THAI.write_text(json.dumps(trang_thai, ensure_ascii=False, indent=2), encoding="utf-8")
+            luu_tru = {"phpsessid": current_cookie, "hoat_dong": trang_thai}
+            FILE_TRANG_THAI.write_text(json.dumps(luu_tru, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            # Gửi báo cáo định kỳ đúng mẫu vào đầu mỗi tiếng (phút 00-05)
             if datetime.now(MUI_GIO_VN).minute < 5 and not da_bao_cao_gio:
                 gui_tin(tao_bao_cao_dinh_ky(ds))
                 da_bao_cao_gio = True
