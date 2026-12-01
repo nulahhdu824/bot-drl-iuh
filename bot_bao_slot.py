@@ -23,7 +23,7 @@ URL_CAPTCHA = f"{URL_BASE}/components/com_contact/captcha.php"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây
-THOI_GIAN_CHAY = 500      # Chạy 8 phút 20 giây mỗi phiên (khớp lịch 10 phút)
+THOI_GIAN_CHAY = 450      # Chạy 8 phút 20 giây mỗi phiên (khớp lịch 10 phút)
 FILE_TRANG_THAI = Path("trang_thai.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
@@ -209,7 +209,7 @@ def main():
             FILE_TRANG_THAI.write_text(json.dumps(luu_tru, ensure_ascii=False, indent=2), encoding="utf-8")
 
             # Gửi báo cáo định kỳ trong 20 phút đầu mỗi tiếng (tránh trễ cron GitHub)
-            if datetime.now(MUI_GIO_VN).minute < 20 and not da_bao_cao_gio:
+            if datetime.now(MUI_GIO_VN).minute < 50 and not da_bao_cao_gio:
                 gui_tin(tao_bao_cao_dinh_ky(ds))
                 da_bao_cao_gio = True
 
