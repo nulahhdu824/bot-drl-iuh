@@ -5,6 +5,10 @@ on:
   schedule:
     - cron: '*/10 * * * *'
 
+concurrency:
+  group: bot-drl-iuh-group
+  cancel-in-progress: false
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
@@ -32,10 +36,10 @@ jobs:
           IUH_PASS: ${{ secrets.IUH_PASS }}
         run: python bot_bao_slot.py
 
-      - name: Luu trang thai moi
+      - name: Luu trang thai va cookie
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add trang_thai.json
+          git add trang_thai.json cookies.json 2>/dev/null || true
           git commit -m "Cap nhat trang thai" || exit 0
           git push
