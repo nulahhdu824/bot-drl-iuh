@@ -147,6 +147,7 @@ def tao_bao_cao_dinh_ky(ds):
         mo_ta_ds = f"<i>Danh sách hiện tại:</i>\n{danh_sach_chu}"
 
     return (
+        f"Em mời anh Đức lụm slot drl ạ\n"
         f"📊 <b>IUH ĐRL — BÁO CÁO ĐỊNH KỲ</b> <i>(1 tiếng / lần)</i>\n\n"
         f"⏰ {gio_vn:%H:%M • %d/%m/%Y}\n\n"
         f"🟢 Bot hoạt động bình thường • Quét mỗi {CHU_KY_QUET}s\n\n"
