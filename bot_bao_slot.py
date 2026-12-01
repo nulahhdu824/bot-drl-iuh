@@ -11,7 +11,7 @@ from pathlib import Path
 import ddddocr
 import requests
 from bs4 import BeautifulSoup
-from PIL import Image
+from PIL import Image, ImageEnhance
 from playwright.sync_api import sync_playwright
 
 # ================= CẤU HÌNH TỰ ĐỘNG =================
@@ -28,10 +28,11 @@ URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 CHU_KY_QUET = 15          # Quét mỗi 15 giây
 THOI_GIAN_CHAY = 500      # Chạy 8 phút 20 giây mỗi phiên (khớp lịch 10 phút)
 FILE_TRANG_THAI = Path("trang_thai.json")
+FILE_COOKIE = Path("cookies.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
+# Dùng bộ nhận diện gốc của ddddocr (không ép set_ranges để tránh miss ký tự)
 ocr = ddddocr.DdddOcr(show_ad=False)
-ocr.set_ranges(6)         # Chỉ nhận diện chữ cái và chữ số (0-9, a-z, A-Z)
 
 
 def gui_tin(noi_dung):
@@ -47,19 +48,20 @@ def gui_tin(noi_dung):
         pass
 
 
-def ghep_nen_trang(img_bytes):
-    """Ghép nền trắng tuyệt đối và phóng to 2x để OCR đọc nét 100%"""
+def xu_ly_anh_captcha(img_bytes):
+    """Ghép nền trắng, phóng to 2.5x và tăng độ tương phản để OCR đọc chuẩn ngay lần đầu"""
     im = Image.open(BytesIO(img_bytes)).convert("RGBA")
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
-    out = Image.alpha_composite(bg, im).convert("RGB")
-    out = out.resize((out.width * 2, out.height * 2), Image.Resampling.LANCZOS)
+    out = Image.alpha_composite(bg, im).convert("L")
+    out = out.resize((int(out.width * 2.5), int(out.height * 2.5)), Image.Resampling.LANCZOS)
+    out = ImageEnhance.Contrast(out).enhance(2.2)
     buf = BytesIO()
     out.save(buf, format="PNG")
     return buf.getvalue()
 
 
 def trich_xuat_anh_captcha(page):
-    """Trích xuất trực tiếp thẻ img Captcha đã tải trên trình duyệt thông qua Canvas"""
+    """Lấy ảnh trực tiếp từ thẻ img trên trình duyệt bằng Canvas"""
     data_url = page.evaluate("""() => {
         const img = document.querySelector("img[src*='captcha']");
         if (!img || !img.complete || img.naturalWidth === 0) return "";
@@ -77,34 +79,42 @@ def trich_xuat_anh_captcha(page):
     return base64.b64decode(data_url.split(",", 1)[1])
 
 
-def dang_nhap_bang_trinh_duyet(page):
-    """Lấy ảnh Captcha từ trình duyệt, xử lý nền trắng, giải mã và đăng nhập"""
+def dang_nhap_sach(browser):
+    """Mỗi lần thử tạo một Context trình duyệt sạch hoàn toàn để tránh bị WAF chặn session"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
     ly_do_cuoi = "Không tải được trang đăng nhập"
 
-    for _ in range(15):
+    for lan in range(1, 11):
+        context = browser.new_context(
+            ignore_https_errors=True,
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        page = context.new_page()
         try:
-            page.goto(URL_LOGIN, wait_until="networkidle", timeout=25000)
+            page.goto(URL_LOGIN, wait_until="networkidle", timeout=30000)
             page.wait_for_selector("#frmLogin", timeout=10000)
             page.wait_for_function(
                 "() => { const img = document.querySelector(\"img[src*='captcha']\"); return img && img.complete && img.naturalWidth > 10; }",
                 timeout=10000,
             )
+            time.sleep(0.8)
 
             raw_bytes = trich_xuat_anh_captcha(page)
             if not raw_bytes:
-                ly_do_cuoi = "Ảnh Captcha trên trang chưa tải xong"
-                time.sleep(1.5)
+                ly_do_cuoi = "Tường lửa trường tạm ẩn ảnh Captcha"
+                context.close()
+                time.sleep(4)
                 continue
 
-            clean_png = ghep_nen_trang(raw_bytes)
+            clean_png = xu_ly_anh_captcha(raw_bytes)
             raw_text = ocr.classification(clean_png).strip()
             ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", raw_text)[:5]
             if len(ma_captcha) != 5:
                 ly_do_cuoi = f"OCR đọc chưa đủ 5 ký tự: '{raw_text}'"
-                time.sleep(1)
+                context.close()
+                time.sleep(3)
                 continue
 
             page.fill("input[name='mssv']", IUH_USER)
@@ -116,19 +126,23 @@ def dang_nhap_bang_trinh_duyet(page):
             page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
             noi_dung = page.content()
             if "Hoạt động(T/gia)" in noi_dung:
-                return noi_dung
+                # Lưu lại Cookie sống để các phiên sau không cần giải Captcha nữa
+                FILE_COOKIE.write_text(json.dumps(context.cookies()), encoding="utf-8")
+                return context, page, noi_dung
 
             soup_err = BeautifulSoup(noi_dung, "html.parser")
             alert = soup_err.find(class_=re.compile(r"alert|error|danger|warning|msg", re.I))
             if alert and alert.get_text(strip=True):
                 ly_do_cuoi = f"Web báo: {alert.get_text(strip=True)}"
             else:
-                ly_do_cuoi = f"Sai MSSV/mật khẩu hoặc Captcha ({ma_captcha})"
+                ly_do_cuoi = f"Sai Captcha ({ma_captcha}) ở lần {lan}"
         except Exception as e:
-            ly_do_cuoi = f"Lỗi tải trang: {str(e)[:120]}"
-        time.sleep(1.5)
+            ly_do_cuoi = f"Lỗi mạng: {str(e)[:100]}"
 
-    raise RuntimeError(f"Đăng nhập thất bại sau 15 lần! Chi tiết: {ly_do_cuoi}")
+        context.close()
+        time.sleep(4)
+
+    raise RuntimeError(f"Đăng nhập thất bại sau 10 phiên sạch! Chi tiết: {ly_do_cuoi}")
 
 
 def phan_tich_bang(html_text):
@@ -195,7 +209,15 @@ def main():
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        context = browser.new_context(ignore_https_errors=True)
+        context = browser.new_context(
+            ignore_https_errors=True,
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        if FILE_COOKIE.exists():
+            try:
+                context.add_cookies(json.loads(FILE_COOKIE.read_text(encoding="utf-8")))
+            except Exception:
+                pass
         page = context.new_page()
 
         try:
@@ -203,7 +225,8 @@ def main():
                 page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
                 noi_dung = page.content()
                 if "Hoạt động(T/gia)" not in noi_dung:
-                    noi_dung = dang_nhap_bang_trinh_duyet(page)
+                    context.close()
+                    context, page, noi_dung = dang_nhap_sach(browser)
 
                 ds = phan_tich_bang(noi_dung)
                 moi = {}
@@ -240,6 +263,10 @@ def main():
         except Exception as e:
             gui_tin(f"⚠️ <b>Lỗi Bot ĐRL:</b> {e}")
         finally:
+            try:
+                context.close()
+            except Exception:
+                pass
             browser.close()
 
 
