@@ -22,6 +22,7 @@ IUH_PASS = os.environ.get("IUH_PASS", "")
 
 URL_BASE = "https://doantn.iuh.edu.vn"
 URL_LOGIN = f"{URL_BASE}/login.html"
+URL_CAPTCHA = f"{URL_BASE}/components/com_contact/captcha.php"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây
@@ -47,7 +48,7 @@ def gui_tin(noi_dung):
 
 
 def ghep_nen_trang(img_bytes):
-    """Ghép nền trắng tuyệt đối cho ảnh PNG trong suốt để OCR đọc chuẩn 100%"""
+    """Ghép nền trắng tuyệt đối cho ảnh Captcha để OCR đọc chuẩn 100%"""
     im = Image.open(BytesIO(img_bytes)).convert("RGBA")
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
     out = Image.alpha_composite(bg, im).convert("RGB")
@@ -56,8 +57,8 @@ def ghep_nen_trang(img_bytes):
     return buf.getvalue()
 
 
-def dang_nhap_bang_trinh_duyet(page):
-    """Tải trang login, ghép nền trắng cho Captcha, giải mã và đăng nhập"""
+def dang_nhap_bang_trinh_duyet(page, context):
+    """Tải trực tiếp file ảnh Captcha bằng session trình duyệt, giải mã và đăng nhập"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
@@ -65,28 +66,31 @@ def dang_nhap_bang_trinh_duyet(page):
 
     for _ in range(15):
         try:
-            page.goto(URL_LOGIN, wait_until="networkidle", timeout=25000)
+            context.clear_cookies()
+            page.goto(URL_LOGIN, wait_until="domcontentloaded", timeout=25000)
             page.wait_for_selector("#frmLogin", timeout=10000)
-            page.wait_for_function(
-                "() => { const img = document.querySelector(\"img[src*='captcha']\"); return img && img.complete && img.naturalWidth > 10; }",
-                timeout=10000,
-            )
 
-            img_el = page.locator("img[src*='captcha']").first
-            raw_png = img_el.screenshot(type="png")
-            clean_png = ghep_nen_trang(raw_png)
+            # Tải trực tiếp file ảnh Captcha dùng chung cookie phiên hiện tại
+            res_img = context.request.get(f"{URL_CAPTCHA}?t={int(time.time()*1000)}", timeout=15000)
+            raw_bytes = res_img.body()
+            if len(raw_bytes) < 200:
+                ly_do_cuoi = f"Server trả ảnh Captcha rỗng ({len(raw_bytes)} bytes)"
+                time.sleep(1.5)
+                continue
 
+            clean_png = ghep_nen_trang(raw_bytes)
             raw_text = ocr.classification(clean_png).strip()
             ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", raw_text)[:5]
             if len(ma_captcha) != 5:
                 ly_do_cuoi = f"OCR đọc chưa đủ 5 ký tự: '{raw_text}'"
+                time.sleep(1)
                 continue
 
             page.fill("input[name='mssv']", IUH_USER)
             page.fill("input[name='password']", IUH_PASS)
             page.fill("input[name='security_code']", ma_captcha)
             page.click("input[name='btLogin'], button[name='btLogin']")
-            page.wait_for_load_state("networkidle", timeout=15000)
+            page.wait_for_load_state("domcontentloaded", timeout=15000)
 
             page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
             noi_dung = page.content()
@@ -178,7 +182,7 @@ def main():
                 page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
                 noi_dung = page.content()
                 if "Hoạt động(T/gia)" not in noi_dung:
-                    noi_dung = dang_nhap_bang_trinh_duyet(page)
+                    noi_dung = dang_nhap_bang_trinh_duyet(page, context)
 
                 ds = phan_tich_bang(noi_dung)
                 moi = {}
