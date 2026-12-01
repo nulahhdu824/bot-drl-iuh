@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 # ================= ĐIỀN THÔNG TIN CỦA BẠN =================
 BOT_TOKEN = "9000418033:AAEY79absnMrvW7XvCUKTVTTLM2wixz-q0c"
 CHAT_ID = "5883664917"
-COOKIE = "PHPSESSID=pk9cesgfmjbs09jgfdk15bu3es"
+COOKIE = "2a3knkb0afaj3gkk9alfi1sfmo"
 # ============================================================
 
 URL_DANH_SACH = "https://doantn.iuh.edu.vn/doanvien.html@211@Tra-cuu"
