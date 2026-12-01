@@ -1,38 +1,39 @@
-name: Bot San Diem Ren Luyen
+name: Bot Bao Slot DRL IUH
 
 on:
+  workflow_dispatch:
   schedule:
     - cron: '*/10 * * * *'
-  workflow_dispatch:
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+
     steps:
-      - name: Tai code
+      - name: Tai code ve may ao
         uses: actions/checkout@v4
 
-      - name: Cai Python
+      - name: Cai dat Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: Cai thu vien
-       run: pip install requests beautifulsoup4 ddddocr "pillow<10.0.0" cloudscraper
+      - name: Cai dat thu vien
+        run: pip install requests beautifulsoup4 ddddocr "pillow<10.0.0" cloudscraper
 
-      - name: Chay bot quet slot
+      - name: Chay Bot quet slot
         env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           IUH_USER: ${{ secrets.IUH_USER }}
           IUH_PASS: ${{ secrets.IUH_PASS }}
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: python bot_bao_slot.py
 
-      - name: Luu trang thai va phien dang nhap
+      - name: Luu trang thai moi
         run: |
-          git config --global user.name "GitHub Action"
-          git config --global user.email "action@github.com"
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
           git add trang_thai.json
           git commit -m "Cap nhat trang thai" || exit 0
           git push
