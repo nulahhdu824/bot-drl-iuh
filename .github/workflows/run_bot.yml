@@ -2,7 +2,7 @@ name: Bot San Diem Ren Luyen
 
 on:
   schedule:
-    - cron: '*/6 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 jobs:
