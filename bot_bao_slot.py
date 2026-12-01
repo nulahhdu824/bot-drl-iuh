@@ -44,30 +44,38 @@ def gui_tin(noi_dung):
 
 
 def dang_nhap_bang_trinh_duyet(page):
-    """Dùng trình duyệt thật bỏ qua lỗi SSL/redirect, tự giải Captcha và đăng nhập"""
+    """Đợi ảnh Captcha tải xong hoàn toàn, giải Captcha và đăng nhập"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
-    ocr.set_ranges(6)
     ly_do_cuoi = "Không tải được trang đăng nhập"
 
     for _ in range(12):
         try:
-            page.goto(URL_LOGIN, wait_until="domcontentloaded", timeout=25000)
+            page.goto(URL_LOGIN, wait_until="networkidle", timeout=25000)
             page.wait_for_selector("#frmLogin", timeout=10000)
 
+            # Đợi ảnh Captcha tải xong thật sự (chiều rộng > 0)
             img_el = page.locator("img[src*='captcha']").first
-            img_bytes = img_el.screenshot()
-            ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", ocr.classification(img_bytes).strip())[:5]
+            img_el.wait_for(state="visible", timeout=10000)
+            page.wait_for_function(
+                "() => { const img = document.querySelector(\"img[src*='captcha']\"); return img && img.complete && img.naturalWidth > 10; }",
+                timeout=10000,
+            )
+            time.sleep(0.5)
+
+            img_bytes = img_el.screenshot(type="png")
+            raw_text = ocr.classification(img_bytes).strip()
+            ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", raw_text)[:5]
             if len(ma_captcha) != 5:
-                ly_do_cuoi = f"OCR đọc thiếu ký tự: '{ma_captcha}'"
+                ly_do_cuoi = f"OCR đọc chưa đủ 5 ký tự: '{raw_text}'"
                 continue
 
             page.fill("input[name='mssv']", IUH_USER)
             page.fill("input[name='password']", IUH_PASS)
             page.fill("input[name='security_code']", ma_captcha)
             page.click("input[name='btLogin'], button[name='btLogin']")
-            page.wait_for_load_state("domcontentloaded", timeout=15000)
+            page.wait_for_load_state("networkidle", timeout=15000)
 
             page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
             noi_dung = page.content()
