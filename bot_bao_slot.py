@@ -22,8 +22,8 @@ URL_LOGIN = f"{URL_BASE}/login.html"
 URL_CAPTCHA = f"{URL_BASE}/components/com_contact/captcha.php"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
-CHU_KY_QUET = 10          # Quét siêu tốc mỗi 10 giây
-THOI_GIAN_CHAY = 280      # Chạy 4 phút 40 giây để khớp nhịp 5 phút
+CHU_KY_QUET = 15          # Quét mỗi 15 giây
+THOI_GIAN_CHAY = 500      # Chạy 8 phút 20 giây mỗi phiên (khớp lịch 10 phút)
 FILE_TRANG_THAI = Path("trang_thai.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
@@ -44,39 +44,49 @@ def gui_tin(noi_dung):
 
 
 def dang_nhap_tu_dong(session):
-    """Tự động tải ảnh Captcha, giải mã 5 ký tự và đăng nhập lấy PHPSESSID mới"""
-    for lan_thu in range(1, 6):
+    """Tự động tải trang login, lấy đủ input ẩn, giải Captcha 5 ký tự và đăng nhập"""
+    if not IUH_USER or not IUH_PASS:
+        raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
+
+    for lan_thu in range(1, 8):
         try:
             session.cookies.clear()
-            session.get(URL_LOGIN, timeout=20)
+            login_page = session.get(URL_LOGIN, timeout=20)
+            login_page.encoding = "utf-8"
+
+            # Lấy tất cả input ẩn (nếu có) trong form frmLogin
+            soup = BeautifulSoup(login_page.text, "html.parser")
+            payload = {}
+            form = soup.find("form", {"id": "frmLogin"})
+            if form:
+                for inp in form.find_all("input"):
+                    name = inp.get("name")
+                    if name:
+                        payload[name] = inp.get("value", "")
+
             img_res = session.get(URL_CAPTCHA, timeout=20)
             ma_captcha = ocr.classification(img_res.content).strip()
-
-            # Lọc chỉ giữ chữ và số, lấy đúng 5 ký tự
             ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", ma_captcha)[:5]
             if len(ma_captcha) < 4:
                 continue
 
-            payload = {
+            payload.update({
                 "mssv": IUH_USER,
                 "password": IUH_PASS,
                 "security_code": ma_captcha,
-                "btLogin": "",
-            }
-            res = session.post(URL_LOGIN, data=payload, timeout=20)
-            res.encoding = "utf-8"
+                "btLogin": "Đăng nhập",
+            })
+            session.post(URL_LOGIN, data=payload, timeout=20)
 
-            # Kiểm tra đăng nhập thành công bằng cách vào trang Tra cứu
             check = session.get(URL_DANH_SACH, timeout=20)
             check.encoding = "utf-8"
             if "Hoạt động(T/gia)" in check.text:
-                phpsessid = session.cookies.get("PHPSESSID", "")
-                return phpsessid
+                return session.cookies.get("PHPSESSID", "")
         except Exception:
             pass
         time.sleep(2)
 
-    raise RuntimeError("Không thể tự động đăng nhập sau 5 lần thử giải Captcha. Kiểm tra lại MSSV/Mật khẩu!")
+    raise RuntimeError("Không thể tự động đăng nhập sau 7 lần thử giải Captcha!")
 
 
 def lay_hoat_dong(session):
@@ -84,7 +94,6 @@ def lay_hoat_dong(session):
     r.raise_for_status()
     r.encoding = "utf-8"
 
-    # Nếu phiên hết hạn -> tự động đăng nhập lại ngay lập tức
     if "Hoạt động(T/gia)" not in r.text:
         phpsessid_moi = dang_nhap_tu_dong(session)
         r = session.get(URL_DANH_SACH, timeout=20)
@@ -150,7 +159,6 @@ def tao_bao_cao_dinh_ky(ds):
 def main():
     try:
         du_lieu = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
-        # Hỗ trợ tương thích với file trang_thai.json cũ
         if "hoat_dong" in du_lieu:
             trang_thai = du_lieu["hoat_dong"]
             saved_cookie = du_lieu.get("phpsessid", "")
@@ -199,7 +207,8 @@ def main():
             luu_tru = {"phpsessid": current_cookie, "hoat_dong": trang_thai}
             FILE_TRANG_THAI.write_text(json.dumps(luu_tru, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            if datetime.now(MUI_GIO_VN).minute < 5 and not da_bao_cao_gio:
+            # Gửi báo cáo định kỳ trong 20 phút đầu mỗi tiếng (tránh trễ cron GitHub)
+            if datetime.now(MUI_GIO_VN).minute < 20 and not da_bao_cao_gio:
                 gui_tin(tao_bao_cao_dinh_ky(ds))
                 da_bao_cao_gio = True
 
