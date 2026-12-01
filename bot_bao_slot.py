@@ -1,3 +1,4 @@
+import base64
 import html
 import json
 import os
@@ -28,6 +29,7 @@ FILE_TRANG_THAI = Path("trang_thai.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
 ocr = ddddocr.DdddOcr(show_ad=False)
+ocr.set_ranges(6)         # Chỉ nhận diện chữ cái và chữ số (0-9, a-z, A-Z)
 
 
 def gui_tin(noi_dung):
@@ -43,28 +45,46 @@ def gui_tin(noi_dung):
         pass
 
 
+def trich_xuat_anh_captcha(page):
+    """Trích xuất trực tiếp dữ liệu ảnh gốc của thẻ img Captcha lên nền trắng"""
+    data_url = page.evaluate("""() => {
+        const img = document.querySelector("img[src*='captcha']");
+        if (!img || !img.complete || img.naturalWidth === 0) return "";
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+        return canvas.toDataURL("image/png");
+    }""")
+    if not data_url or "," not in data_url:
+        return b""
+    return base64.b64decode(data_url.split(",", 1)[1])
+
+
 def dang_nhap_bang_trinh_duyet(page):
-    """Đợi ảnh Captcha tải xong hoàn toàn, giải Captcha và đăng nhập"""
+    """Lấy ảnh Captcha gốc, giải mã và đăng nhập tự động"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
     ly_do_cuoi = "Không tải được trang đăng nhập"
 
-    for _ in range(12):
+    for _ in range(15):
         try:
             page.goto(URL_LOGIN, wait_until="networkidle", timeout=25000)
             page.wait_for_selector("#frmLogin", timeout=10000)
-
-            # Đợi ảnh Captcha tải xong thật sự (chiều rộng > 0)
-            img_el = page.locator("img[src*='captcha']").first
-            img_el.wait_for(state="visible", timeout=10000)
             page.wait_for_function(
                 "() => { const img = document.querySelector(\"img[src*='captcha']\"); return img && img.complete && img.naturalWidth > 10; }",
                 timeout=10000,
             )
-            time.sleep(0.5)
 
-            img_bytes = img_el.screenshot(type="png")
+            img_bytes = trich_xuat_anh_captcha(page)
+            if not img_bytes:
+                ly_do_cuoi = "Không trích xuất được dữ liệu ảnh Captcha"
+                continue
+
             raw_text = ocr.classification(img_bytes).strip()
             ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", raw_text)[:5]
             if len(ma_captcha) != 5:
@@ -92,7 +112,7 @@ def dang_nhap_bang_trinh_duyet(page):
             ly_do_cuoi = f"Lỗi tải trang: {str(e)[:120]}"
         time.sleep(1.5)
 
-    raise RuntimeError(f"Đăng nhập thất bại sau 12 lần! Chi tiết: {ly_do_cuoi}")
+    raise RuntimeError(f"Đăng nhập thất bại sau 15 lần! Chi tiết: {ly_do_cuoi}")
 
 
 def phan_tich_bang(html_text):
