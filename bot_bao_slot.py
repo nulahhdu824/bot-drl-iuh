@@ -6,9 +6,13 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import cloudscraper
 import ddddocr
 import requests
+import urllib3
 from bs4 import BeautifulSoup
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ================= CẤU HÌNH TỰ ĐỘNG =================
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
@@ -17,7 +21,7 @@ IUH_USER = os.environ.get("IUH_USER", "")
 IUH_PASS = os.environ.get("IUH_PASS", "")
 # ====================================================
 
-URL_BASE = "https://doantn.iuh.edu.vn"
+URL_BASE = "http://doantn.iuh.edu.vn"
 URL_LOGIN = f"{URL_BASE}/login.html"
 URL_CAPTCHA = f"{URL_BASE}/components/com_contact/captcha.php"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
@@ -43,106 +47,83 @@ def gui_tin(noi_dung):
         pass
 
 
-def lay_proxy_vn():
-    """Lấy danh sách proxy HTTP miễn phí tại Việt Nam để vượt chặn IP nước ngoài của IUH"""
-    proxies = []
-    nguon = [
-        "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=5000&country=VN&ssl=all&anonymity=all",
-        "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
-    ]
-    for url in nguon:
-        try:
-            r = requests.get(url, timeout=10)
-            if r.status_code == 200:
-                ds = [line.strip() for line in r.text.splitlines() if ":" in line]
-                proxies.extend(ds[:15] if "TheSpeedX" in url else ds)
-        except Exception:
-            pass
-    return list(dict.fromkeys(proxies))
+def tao_session():
+    s = cloudscraper.create_scraper(
+        browser={"browser": "chrome", "platform": "windows", "mobile": False}
+    )
+    s.verify = False
+    s.max_redirects = 10
+    s.headers.update({
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Referer": URL_LOGIN,
+    })
+    return s
 
 
 def dang_nhap_tu_dong(session):
-    """Tự động kết nối qua Proxy VN (nếu cần), giải Captcha và đăng nhập"""
+    """Tự động tải trang login qua HTTP, giải Captcha và đăng nhập"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
     ocr.set_ranges(6)
-    session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
-        "X-Forwarded-For": "113.161.72.100",
-        "X-Real-IP": "113.161.72.100",
-    })
+    ly_do_cuoi = "Không rõ phản hồi từ máy chủ"
 
-    ds_proxy = [None] + lay_proxy_vn()
-    ly_do_cuoi = "Không kết nối được tới máy chủ IUH"
-
-    for p in ds_proxy:
-        proxy_dict = {"http": f"http://{p}", "https": f"http://{p}"} if p else None
+    for _ in range(15):
         try:
             session.cookies.clear()
-            login_page = session.get(URL_LOGIN, proxies=proxy_dict, timeout=10)
+            login_page = session.get(URL_LOGIN, timeout=20, verify=False)
             login_page.encoding = "utf-8"
 
             soup = BeautifulSoup(login_page.text, "html.parser")
             form = soup.find("form", {"id": "frmLogin"})
             if not form:
+                ly_do_cuoi = f"Không thấy form login (HTTP {login_page.status_code}, URL: {login_page.url})"
+                time.sleep(1.5)
                 continue
 
-            # Đã tìm thấy đường kết nối thông qua tường lửa, thử giải Captcha tối đa 6 lần
-            for _ in range(6):
-                session.cookies.clear()
-                lp = session.get(URL_LOGIN, proxies=proxy_dict, timeout=10)
-                lp.encoding = "utf-8"
-                sp = BeautifulSoup(lp.text, "html.parser")
-                fm = sp.find("form", {"id": "frmLogin"})
-                if not fm:
-                    break
+            payload = {
+                inp.get("name"): inp.get("value", "")
+                for inp in form.find_all("input")
+                if inp.get("name")
+            }
 
-                payload = {
-                    inp.get("name"): inp.get("value", "")
-                    for inp in fm.find_all("input")
-                    if inp.get("name")
-                }
+            img_res = session.get(URL_CAPTCHA, timeout=20, verify=False)
+            ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", ocr.classification(img_res.content).strip())[:5]
+            if len(ma_captcha) != 5:
+                ly_do_cuoi = f"OCR đọc thiếu ký tự: '{ma_captcha}'"
+                continue
 
-                img_res = session.get(URL_CAPTCHA, proxies=proxy_dict, timeout=10)
-                ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", ocr.classification(img_res.content).strip())[:5]
-                if len(ma_captcha) != 5:
-                    continue
+            payload.update({
+                "mssv": IUH_USER,
+                "password": IUH_PASS,
+                "security_code": ma_captcha,
+                "btLogin": "Đăng nhập",
+            })
+            res_post = session.post(URL_LOGIN, data=payload, timeout=20, verify=False)
+            res_post.encoding = "utf-8"
 
-                payload.update({
-                    "mssv": IUH_USER,
-                    "password": IUH_PASS,
-                    "security_code": ma_captcha,
-                    "btLogin": "Đăng nhập",
-                })
-                res_post = session.post(URL_LOGIN, data=payload, proxies=proxy_dict, timeout=10)
-                res_post.encoding = "utf-8"
+            check = session.get(URL_DANH_SACH, timeout=20, verify=False)
+            check.encoding = "utf-8"
+            if "Hoạt động(T/gia)" in check.text:
+                return session.cookies.get("PHPSESSID", "")
 
-                check = session.get(URL_DANH_SACH, proxies=proxy_dict, timeout=10)
-                check.encoding = "utf-8"
-                if "Hoạt động(T/gia)" in check.text:
-                    if proxy_dict:
-                        session.proxies.update(proxy_dict)
-                    return session.cookies.get("PHPSESSID", "")
-
-                soup_err = BeautifulSoup(res_post.text, "html.parser")
-                alert = soup_err.find(class_=re.compile(r"alert|error|danger|warning|msg", re.I))
-                if alert and alert.get_text(strip=True):
-                    ly_do_cuoi = f"Web báo: {alert.get_text(strip=True)}"
-                else:
-                    ly_do_cuoi = f"Sai thông tin hoặc Captcha ({ma_captcha})"
+            soup_err = BeautifulSoup(res_post.text, "html.parser")
+            alert = soup_err.find(class_=re.compile(r"alert|error|danger|warning|msg", re.I))
+            if alert and alert.get_text(strip=True):
+                ly_do_cuoi = f"Web báo: {alert.get_text(strip=True)} (Captcha: {ma_captcha})"
+            else:
+                ly_do_cuoi = f"Sai MSSV/mật khẩu hoặc Captcha ({ma_captcha})"
         except Exception as e:
-            ly_do_cuoi = f"Lỗi mạng/Proxy: {str(e)[:60]}"
-            continue
+            ly_do_cuoi = f"Lỗi kết nối: {str(e)[:120]}"
+        time.sleep(1.5)
 
-    raise RuntimeError(f"Đăng nhập thất bại qua mọi Proxy! Chi tiết: {ly_do_cuoi}")
+    raise RuntimeError(f"Đăng nhập thất bại sau 15 lần! Chi tiết: {ly_do_cuoi}")
 
 
 def lay_hoat_dong(session):
     try:
-        r = session.get(URL_DANH_SACH, timeout=20)
+        r = session.get(URL_DANH_SACH, timeout=20, verify=False)
         r.encoding = "utf-8"
         text_html = r.text
     except Exception:
@@ -150,7 +131,7 @@ def lay_hoat_dong(session):
 
     if "Hoạt động(T/gia)" not in text_html:
         phpsessid_moi = dang_nhap_tu_dong(session)
-        r = session.get(URL_DANH_SACH, timeout=20)
+        r = session.get(URL_DANH_SACH, timeout=20, verify=False)
         r.encoding = "utf-8"
         if "Hoạt động(T/gia)" not in r.text:
             raise RuntimeError("Cookie hết hạn và tự đăng nhập lại thất bại!")
@@ -224,11 +205,7 @@ def main():
         trang_thai = {}
         saved_cookie = ""
 
-    session = requests.Session()
-    session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/158.0.0.0",
-        "Referer": URL_LOGIN,
-    })
+    session = tao_session()
     if saved_cookie:
         session.cookies.set("PHPSESSID", saved_cookie, domain="doantn.iuh.edu.vn")
 
@@ -262,7 +239,6 @@ def main():
             luu_tru = {"phpsessid": current_cookie, "hoat_dong": trang_thai}
             FILE_TRANG_THAI.write_text(json.dumps(luu_tru, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            # Gửi báo cáo định kỳ trong 50 phút đầu mỗi tiếng
             if datetime.now(MUI_GIO_VN).minute < 50 and not da_bao_cao_gio:
                 gui_tin(tao_bao_cao_dinh_ky(ds))
                 da_bao_cao_gio = True
