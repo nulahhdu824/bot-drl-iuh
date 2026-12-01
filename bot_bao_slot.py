@@ -6,13 +6,10 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import cloudscraper
 import ddddocr
 import requests
-import urllib3
 from bs4 import BeautifulSoup
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from playwright.sync_api import sync_playwright
 
 # ================= CẤU HÌNH TỰ ĐỘNG =================
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
@@ -21,13 +18,12 @@ IUH_USER = os.environ.get("IUH_USER", "")
 IUH_PASS = os.environ.get("IUH_PASS", "")
 # ====================================================
 
-URL_BASE = "http://doantn.iuh.edu.vn"
+URL_BASE = "https://doantn.iuh.edu.vn"
 URL_LOGIN = f"{URL_BASE}/login.html"
-URL_CAPTCHA = f"{URL_BASE}/components/com_contact/captcha.php"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây
-THOI_GIAN_CHAY = 450      # Chạy 7 phút 30 giây mỗi phiên (khớp lịch 10 phút)
+THOI_GIAN_CHAY = 420      # Chạy 7 phút mỗi phiên (khớp lịch 10 phút)
 FILE_TRANG_THAI = Path("trang_thai.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
@@ -47,97 +43,48 @@ def gui_tin(noi_dung):
         pass
 
 
-def tao_session():
-    s = cloudscraper.create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "mobile": False}
-    )
-    s.verify = False
-    s.max_redirects = 10
-    s.headers.update({
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Referer": URL_LOGIN,
-    })
-    return s
-
-
-def dang_nhap_tu_dong(session):
-    """Tự động tải trang login qua HTTP, giải Captcha và đăng nhập"""
+def dang_nhap_bang_trinh_duyet(page):
+    """Dùng trình duyệt thật bỏ qua lỗi SSL/redirect, tự giải Captcha và đăng nhập"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
     ocr.set_ranges(6)
-    ly_do_cuoi = "Không rõ phản hồi từ máy chủ"
+    ly_do_cuoi = "Không tải được trang đăng nhập"
 
-    for _ in range(15):
+    for _ in range(12):
         try:
-            session.cookies.clear()
-            login_page = session.get(URL_LOGIN, timeout=20, verify=False)
-            login_page.encoding = "utf-8"
+            page.goto(URL_LOGIN, wait_until="domcontentloaded", timeout=25000)
+            page.wait_for_selector("#frmLogin", timeout=10000)
 
-            soup = BeautifulSoup(login_page.text, "html.parser")
-            form = soup.find("form", {"id": "frmLogin"})
-            if not form:
-                ly_do_cuoi = f"Không thấy form login (HTTP {login_page.status_code}, URL: {login_page.url})"
-                time.sleep(1.5)
-                continue
-
-            payload = {
-                inp.get("name"): inp.get("value", "")
-                for inp in form.find_all("input")
-                if inp.get("name")
-            }
-
-            img_res = session.get(URL_CAPTCHA, timeout=20, verify=False)
-            ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", ocr.classification(img_res.content).strip())[:5]
+            img_el = page.locator("img[src*='captcha']").first
+            img_bytes = img_el.screenshot()
+            ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", ocr.classification(img_bytes).strip())[:5]
             if len(ma_captcha) != 5:
                 ly_do_cuoi = f"OCR đọc thiếu ký tự: '{ma_captcha}'"
                 continue
 
-            payload.update({
-                "mssv": IUH_USER,
-                "password": IUH_PASS,
-                "security_code": ma_captcha,
-                "btLogin": "Đăng nhập",
-            })
-            res_post = session.post(URL_LOGIN, data=payload, timeout=20, verify=False)
-            res_post.encoding = "utf-8"
+            page.fill("input[name='mssv']", IUH_USER)
+            page.fill("input[name='password']", IUH_PASS)
+            page.fill("input[name='security_code']", ma_captcha)
+            page.click("input[name='btLogin'], button[name='btLogin']")
+            page.wait_for_load_state("domcontentloaded", timeout=15000)
 
-            check = session.get(URL_DANH_SACH, timeout=20, verify=False)
-            check.encoding = "utf-8"
-            if "Hoạt động(T/gia)" in check.text:
-                return session.cookies.get("PHPSESSID", "")
+            page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
+            noi_dung = page.content()
+            if "Hoạt động(T/gia)" in noi_dung:
+                return noi_dung
 
-            soup_err = BeautifulSoup(res_post.text, "html.parser")
+            soup_err = BeautifulSoup(noi_dung, "html.parser")
             alert = soup_err.find(class_=re.compile(r"alert|error|danger|warning|msg", re.I))
             if alert and alert.get_text(strip=True):
-                ly_do_cuoi = f"Web báo: {alert.get_text(strip=True)} (Captcha: {ma_captcha})"
+                ly_do_cuoi = f"Web báo: {alert.get_text(strip=True)}"
             else:
                 ly_do_cuoi = f"Sai MSSV/mật khẩu hoặc Captcha ({ma_captcha})"
         except Exception as e:
-            ly_do_cuoi = f"Lỗi kết nối: {str(e)[:120]}"
+            ly_do_cuoi = f"Lỗi tải trang: {str(e)[:120]}"
         time.sleep(1.5)
 
-    raise RuntimeError(f"Đăng nhập thất bại sau 15 lần! Chi tiết: {ly_do_cuoi}")
-
-
-def lay_hoat_dong(session):
-    try:
-        r = session.get(URL_DANH_SACH, timeout=20, verify=False)
-        r.encoding = "utf-8"
-        text_html = r.text
-    except Exception:
-        text_html = ""
-
-    if "Hoạt động(T/gia)" not in text_html:
-        phpsessid_moi = dang_nhap_tu_dong(session)
-        r = session.get(URL_DANH_SACH, timeout=20, verify=False)
-        r.encoding = "utf-8"
-        if "Hoạt động(T/gia)" not in r.text:
-            raise RuntimeError("Cookie hết hạn và tự đăng nhập lại thất bại!")
-        return phan_tich_bang(r.text), phpsessid_moi
-
-    return phan_tich_bang(text_html), session.cookies.get("PHPSESSID", "")
+    raise RuntimeError(f"Đăng nhập thất bại sau 12 lần! Chi tiết: {ly_do_cuoi}")
 
 
 def phan_tich_bang(html_text):
@@ -195,59 +142,61 @@ def tao_bao_cao_dinh_ky(ds):
 def main():
     try:
         du_lieu = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
-        if "hoat_dong" in du_lieu:
-            trang_thai = du_lieu["hoat_dong"]
-            saved_cookie = du_lieu.get("phpsessid", "")
-        else:
-            trang_thai = du_lieu
-            saved_cookie = ""
+        trang_thai = du_lieu.get("hoat_dong", du_lieu) if isinstance(du_lieu, dict) else {}
     except Exception:
         trang_thai = {}
-        saved_cookie = ""
-
-    session = tao_session()
-    if saved_cookie:
-        session.cookies.set("PHPSESSID", saved_cookie, domain="doantn.iuh.edu.vn")
 
     bat_dau = time.time()
     da_bao_cao_gio = False
 
-    while time.time() - bat_dau < THOI_GIAN_CHAY:
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(ignore_https_errors=True)
+        page = context.new_page()
+
         try:
-            ds, current_cookie = lay_hoat_dong(session)
-            moi = {}
-            for hd in ds:
-                truoc = trang_thai.get(hd["id"])
-                tieu_de = None
-                if truoc is None:
-                    tieu_de = "🆕 <b>IUH ĐRL — HOẠT ĐỘNG MỚI</b>"
-                elif truoc <= 0 < hd["con_cho"]:
-                    tieu_de = "🟢 <b>IUH ĐRL — VỪA CÓ SLOT TRỐNG</b>"
+            while time.time() - bat_dau < THOI_GIAN_CHAY:
+                page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
+                noi_dung = page.content()
+                if "Hoạt động(T/gia)" not in noi_dung:
+                    noi_dung = dang_nhap_bang_trinh_duyet(page)
 
-                if tieu_de:
-                    icon_cho = "🟢" if hd["con_cho"] > 0 else "🔴"
-                    tin = (
-                        f"{tieu_de}\n\n"
-                        f"📌 {html.escape(hd['ten'])}\n\n"
-                        f"{icon_cho} <b>Còn chỗ: {hd['con_cho']}</b>\n\n"
-                        f"👉 <a href='{URL_DANH_SACH}'>Bấm vào đây để đăng ký ngay</a>"
-                    )
-                    gui_tin(tin)
-                moi[hd["id"]] = hd["con_cho"]
+                ds = phan_tich_bang(noi_dung)
+                moi = {}
+                for hd in ds:
+                    truoc = trang_thai.get(hd["id"])
+                    tieu_de = None
+                    if truoc is None:
+                        tieu_de = "🆕 <b>IUH ĐRL — HOẠT ĐỘNG MỚI</b>"
+                    elif truoc <= 0 < hd["con_cho"]:
+                        tieu_de = "🟢 <b>IUH ĐRL — VỪA CÓ SLOT TRỐNG</b>"
 
-            trang_thai = moi
-            luu_tru = {"phpsessid": current_cookie, "hoat_dong": trang_thai}
-            FILE_TRANG_THAI.write_text(json.dumps(luu_tru, ensure_ascii=False, indent=2), encoding="utf-8")
+                    if tieu_de:
+                        icon_cho = "🟢" if hd["con_cho"] > 0 else "🔴"
+                        tin = (
+                            f"{tieu_de}\n\n"
+                            f"📌 {html.escape(hd['ten'])}\n\n"
+                            f"{icon_cho} <b>Còn chỗ: {hd['con_cho']}</b>\n\n"
+                            f"👉 <a href='{URL_DANH_SACH}'>Bấm vào đây để đăng ký ngay</a>"
+                        )
+                        gui_tin(tin)
+                    moi[hd["id"]] = hd["con_cho"]
 
-            if datetime.now(MUI_GIO_VN).minute < 50 and not da_bao_cao_gio:
-                gui_tin(tao_bao_cao_dinh_ky(ds))
-                da_bao_cao_gio = True
+                trang_thai = moi
+                FILE_TRANG_THAI.write_text(
+                    json.dumps({"hoat_dong": trang_thai}, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
 
+                if datetime.now(MUI_GIO_VN).minute < 50 and not da_bao_cao_gio:
+                    gui_tin(tao_bao_cao_dinh_ky(ds))
+                    da_bao_cao_gio = True
+
+                time.sleep(CHU_KY_QUET + random.uniform(0, 3))
         except Exception as e:
             gui_tin(f"⚠️ <b>Lỗi Bot ĐRL:</b> {e}")
-            break
-
-        time.sleep(CHU_KY_QUET + random.uniform(0, 3))
+        finally:
+            browser.close()
 
 
 if __name__ == "__main__":
