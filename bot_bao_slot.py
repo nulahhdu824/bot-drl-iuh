@@ -1,3 +1,4 @@
+import base64
 import html
 import json
 import os
@@ -22,7 +23,6 @@ IUH_PASS = os.environ.get("IUH_PASS", "")
 
 URL_BASE = "https://doantn.iuh.edu.vn"
 URL_LOGIN = f"{URL_BASE}/login.html"
-URL_CAPTCHA = f"{URL_BASE}/components/com_contact/captcha.php"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây
@@ -48,17 +48,37 @@ def gui_tin(noi_dung):
 
 
 def ghep_nen_trang(img_bytes):
-    """Ghép nền trắng tuyệt đối cho ảnh Captcha để OCR đọc chuẩn 100%"""
+    """Ghép nền trắng tuyệt đối và phóng to 2x để OCR đọc nét 100%"""
     im = Image.open(BytesIO(img_bytes)).convert("RGBA")
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
     out = Image.alpha_composite(bg, im).convert("RGB")
+    out = out.resize((out.width * 2, out.height * 2), Image.Resampling.LANCZOS)
     buf = BytesIO()
     out.save(buf, format="PNG")
     return buf.getvalue()
 
 
-def dang_nhap_bang_trinh_duyet(page, context):
-    """Tải trực tiếp file ảnh Captcha bằng session trình duyệt, giải mã và đăng nhập"""
+def trich_xuat_anh_captcha(page):
+    """Trích xuất trực tiếp thẻ img Captcha đã tải trên trình duyệt thông qua Canvas"""
+    data_url = page.evaluate("""() => {
+        const img = document.querySelector("img[src*='captcha']");
+        if (!img || !img.complete || img.naturalWidth === 0) return "";
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+        return canvas.toDataURL("image/png");
+    }""")
+    if not data_url or "," not in data_url:
+        return b""
+    return base64.b64decode(data_url.split(",", 1)[1])
+
+
+def dang_nhap_bang_trinh_duyet(page):
+    """Lấy ảnh Captcha từ trình duyệt, xử lý nền trắng, giải mã và đăng nhập"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
@@ -66,15 +86,16 @@ def dang_nhap_bang_trinh_duyet(page, context):
 
     for _ in range(15):
         try:
-            context.clear_cookies()
-            page.goto(URL_LOGIN, wait_until="domcontentloaded", timeout=25000)
+            page.goto(URL_LOGIN, wait_until="networkidle", timeout=25000)
             page.wait_for_selector("#frmLogin", timeout=10000)
+            page.wait_for_function(
+                "() => { const img = document.querySelector(\"img[src*='captcha']\"); return img && img.complete && img.naturalWidth > 10; }",
+                timeout=10000,
+            )
 
-            # Tải trực tiếp file ảnh Captcha dùng chung cookie phiên hiện tại
-            res_img = context.request.get(f"{URL_CAPTCHA}?t={int(time.time()*1000)}", timeout=15000)
-            raw_bytes = res_img.body()
-            if len(raw_bytes) < 200:
-                ly_do_cuoi = f"Server trả ảnh Captcha rỗng ({len(raw_bytes)} bytes)"
+            raw_bytes = trich_xuat_anh_captcha(page)
+            if not raw_bytes:
+                ly_do_cuoi = "Ảnh Captcha trên trang chưa tải xong"
                 time.sleep(1.5)
                 continue
 
@@ -90,7 +111,7 @@ def dang_nhap_bang_trinh_duyet(page, context):
             page.fill("input[name='password']", IUH_PASS)
             page.fill("input[name='security_code']", ma_captcha)
             page.click("input[name='btLogin'], button[name='btLogin']")
-            page.wait_for_load_state("domcontentloaded", timeout=15000)
+            page.wait_for_load_state("networkidle", timeout=15000)
 
             page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
             noi_dung = page.content()
@@ -182,7 +203,7 @@ def main():
                 page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
                 noi_dung = page.content()
                 if "Hoạt động(T/gia)" not in noi_dung:
-                    noi_dung = dang_nhap_bang_trinh_duyet(page, context)
+                    noi_dung = dang_nhap_bang_trinh_duyet(page)
 
                 ds = phan_tich_bang(noi_dung)
                 moi = {}
