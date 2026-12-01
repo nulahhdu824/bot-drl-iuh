@@ -31,7 +31,6 @@ FILE_TRANG_THAI = Path("trang_thai.json")
 FILE_COOKIE = Path("cookies.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
-# Dùng bộ nhận diện gốc của ddddocr (không ép set_ranges để tránh miss ký tự)
 ocr = ddddocr.DdddOcr(show_ad=False)
 
 
@@ -123,10 +122,9 @@ def dang_nhap_sach(browser):
             page.click("input[name='btLogin'], button[name='btLogin']")
             page.wait_for_load_state("networkidle", timeout=15000)
 
-            page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
+            page.goto(URL_DANH_SACH, wait_until="networkidle", timeout=25000)
             noi_dung = page.content()
             if "Hoạt động(T/gia)" in noi_dung:
-                # Lưu lại Cookie sống để các phiên sau không cần giải Captcha nữa
                 FILE_COOKIE.write_text(json.dumps(context.cookies()), encoding="utf-8")
                 return context, page, noi_dung
 
@@ -222,8 +220,14 @@ def main():
 
         try:
             while time.time() - bat_dau < THOI_GIAN_CHAY:
-                page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=25000)
-                noi_dung = page.content()
+                try:
+                    page.goto(URL_DANH_SACH, wait_until="networkidle", timeout=25000)
+                    noi_dung = page.content()
+                except Exception:
+                    # Nếu trang đang tự chuyển hướng hoặc lag mạng 1 nhịp, đợi 3s rồi thử lại nhịp sau
+                    time.sleep(3)
+                    continue
+
                 if "Hoạt động(T/gia)" not in noi_dung:
                     context.close()
                     context, page, noi_dung = dang_nhap_sach(browser)
