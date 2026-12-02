@@ -9,7 +9,6 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urljoin
 import ddddocr
 import requests
 from bs4 import BeautifulSoup
@@ -42,16 +41,14 @@ USER_AGENT = (
 )
 MARKER_BANG = "Hoạt động(T/gia)"
 
-# Các nhãn thông tin trong trang chi tiết hoạt động mà bot sẽ lấy và gửi kèm tin nhắn
-TU_KHOA_CHI_TIET = (
-    "địa điểm", "thời gian", "thời hạn", "ngày", "giờ", "tập trung", "đối tượng", "nội dung",
-    "hình thức", "số lượng", "đơn vị", "liên hệ", "ghi chú", "yêu cầu", "trang phục",
-)
+# Biểu tượng cho từng dòng trong hộp thoại "Thông tin ngắn" (khớp theo phần nhãn trước dấu hai chấm)
 BIEU_TUONG = (
-    ("địa điểm", "📍"), ("thời gian", "🕒"), ("thời hạn", "🕒"), ("ngày", "🕒"), ("giờ", "🕒"),
-    ("tập trung", "🕒"), ("đối tượng", "👥"), ("nội dung", "📝"),
+    ("địa điểm", "📍"), ("thời gian", "🕒"), ("thời hạn", "🕒"), ("ngày", "🕒"), ("tập trung", "🕒"),
+    ("đơn vị", "🏢"), ("phụ trách", "☎️"), ("điện thoại", "☎️"), ("liên hệ", "☎️"),
+    ("cộng điểm", "⭐"), ("đối tượng", "👥"), ("hình thức", "🎯"), ("nội dung", "📝"), ("trang phục", "👕"),
 )
-SO_THONG_TIN_TOI_DA = 8
+SELECTOR_HOP_THOAI = (".modal-body:visible", ".swal2-html-container:visible", "[role='dialog']:visible")
+SO_LAN_LAY_CHI_TIET_TOI_DA = 6   # mỗi hoạt động thử lấy thông tin ngắn tối đa ngần này lần
 
 ocr = ddddocr.DdddOcr(show_ad=False)
 NGAN_SACH = {"dang_nhap": SO_LAN_DANG_NHAP}
@@ -353,15 +350,9 @@ def phan_tich_bang(html_text):
 
     ket_qua = []
     for row in target_table.find_all("tr"):
-        o_hang = row.find_all(["td", "th"], recursive=False)
-        cols = [" ".join(chuan_hoa(col.get_text(" ", strip=True)).split()) for col in o_hang]
+        cols = [" ".join(chuan_hoa(col.get_text(" ", strip=True)).split())
+                for col in row.find_all(["td", "th"], recursive=False)]
         if len(cols) >= 6 and cols[0].lower() not in ("tt", "stt"):
-            link = ""
-            a = o_hang[1].find("a", href=True)
-            if a:
-                href = a["href"].strip()
-                if href and not href.lower().startswith(("javascript", "#", "mailto")):
-                    link = urljoin(URL_DANH_SACH, href)
             stt, ten_hd, hoc_ky, diem, han_dk, trang_thai = cols[:6]
             da_dk = None
             tong_slot = None
@@ -382,99 +373,107 @@ def phan_tich_bang(html_text):
                 "da_dk": da_dk,
                 "tong_slot": tong_slot,
                 "con_cho": con_cho,
-                "link": link,
             })
     return ket_qua
 
 
-# ---------------------------------------------------------------- Chi tiết hoạt động
-def doc_chi_tiet(html_text):
-    """Đọc trang chi tiết: lấy các cặp 'Nhãn: giá trị' (địa điểm, thời gian, đối tượng...).
-    Hiểu cả bảng 2 cột, thẻ dt/dd và các dòng dạng 'Địa điểm: ...'."""
-    soup = BeautifulSoup(html_text or "", "html.parser")
-    for t in soup(["script", "style", "nav", "header", "footer", "noscript"]):
-        t.decompose()
-    for br in soup.find_all("br"):
-        br.replace_with("\n")
-
-    cap = []
-    da_co = set()
-
-    def them(nhan, gia_tri):
-        nhan = " ".join(chuan_hoa(nhan).split()).strip(" :：")
-        gia_tri = " ".join(chuan_hoa(gia_tri).split()).strip()
-        if not nhan or not gia_tri or len(nhan) > 40 or nhan.lower() in da_co:
-            return
-        if not any(k in nhan.lower() for k in TU_KHOA_CHI_TIET):
-            return
-        da_co.add(nhan.lower())
-        cap.append([nhan, gia_tri[:250]])
-
-    for row in soup.find_all("tr"):
-        o = row.find_all(["td", "th"], recursive=False)
-        if len(o) == 2:
-            them(o[0].get_text(" "), o[1].get_text(" "))
-    for dt in soup.find_all("dt"):
-        dd = dt.find_next_sibling("dd")
-        if dd:
-            them(dt.get_text(" "), dd.get_text(" "))
-    khoi = soup.find_all(["p", "li"]) + [
-        d for d in soup.find_all("div") if not d.find(["div", "p", "table", "li"])
-    ]
-    for el in khoi:
-        for dong in el.get_text(" ").split("\n"):
-            m = re.match(r"^\s*([^:：]{2,40})[:：]\s*(.+)$", dong)
-            if m:
-                them(m.group(1), m.group(2))
-    return cap[:SO_THONG_TIN_TOI_DA]
+# ---------------------------------------------------------------- Thông tin ngắn của hoạt động
+def tach_dong_chi_tiet(chu):
+    """Tách nội dung hộp thoại thành từng dòng gọn gàng."""
+    chu = chuan_hoa(chu).replace("\r", "")
+    dong = [" ".join(d.split()) for d in chu.split("\n")]
+    dong = [d for d in dong if d]
+    if len(dong) == 1:      # nội dung dính thành 1 dòng: tách tại " - Nhãn:" (không tách khoảng giờ như 08h00 - 11h30)
+        dong = re.split(r"\s+-\s+(?=[^\d\s][^:]{1,60}:)", dong[0])
+    return [d[:300] for d in dong][:12]
 
 
-def lay_trang_chi_tiet(context, link):
+def doc_hop_thoai(p, timeout=8.0):
+    """Đợi hộp thoại hiện ra và có chữ (nội dung có thể nạp chậm), trả về chữ trong hộp thoại."""
+    han = time.time() + timeout
+    while time.time() < han:
+        for sel in SELECTOR_HOP_THOAI:
+            try:
+                loc = p.locator(sel)
+                if loc.count() > 0:
+                    chu = loc.first.inner_text(timeout=3000).strip()
+                    if chu:
+                        return chu
+            except Exception:
+                pass
+        time.sleep(0.5)
+    return ""
+
+
+def lay_chi_tiet_hoat_dong(context, ten):
+    """Mở trang danh sách trên một tab riêng, bấm vào tên hoạt động, đọc hộp thoại 'Thông tin ngắn'."""
     p = context.new_page()
     try:
-        p.goto(link, wait_until="domcontentloaded", timeout=20000)
-        noi_dung = lay_html_an_toan(p, 3)
+        p.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=30000)
+        if not lay_html_an_toan(p, 3):
+            raise RuntimeError("Không tải được trang danh sách")
+        da_bam = False
+        for kieu in ("NFC", "NFD"):
+            lk = p.locator("a", has_text=unicodedata.normalize(kieu, ten)[:40])
+            if lk.count() > 0:
+                lk.first.click(timeout=8000)
+                da_bam = True
+                break
+        if not da_bam:
+            raise RuntimeError("Không thấy tên hoạt động để bấm")
+        chu = doc_hop_thoai(p)
+        if not chu:
+            raise RuntimeError("Hộp thoại không hiện nội dung")
+        return tach_dong_chi_tiet(chu)
     finally:
         dong_context(p)
-    if not noi_dung or "security_code" in chuan_hoa(noi_dung):
-        raise RuntimeError("Trang chi tiết không tải được hoặc bị yêu cầu đăng nhập")
-    return noi_dung
 
 
 def cap_nhat_chi_tiet(context, ds, tt):
-    """Mỗi hoạt động chỉ mở trang chi tiết 1 lần rồi nhớ lại. Lỗi thì thử lại sau 5 phút, tối đa 3 trang mỗi lần quét."""
-    ct, thu = tt["chi_tiet"], tt["chi_tiet_thu"]
+    """Mỗi hoạt động chỉ bấm xem 1 lần rồi nhớ lại. Lỗi thì thử lại sau 5 phút (tối đa 6 lần), mỗi lần quét làm tối đa 2 hoạt động."""
+    ct, thu, sl = tt["chi_tiet"], tt["chi_tiet_thu"], tt["chi_tiet_so_lan"]
     so_lan = 0
     for hd in ds:
-        if hd["id"] in ct or not hd.get("link"):
+        if hd["id"] in ct or sl.get(hd["id"], 0) >= SO_LAN_LAY_CHI_TIET_TOI_DA:
             continue
         if time.time() - thu.get(hd["id"], 0) < 300:
             continue
-        if so_lan >= 3:
+        if so_lan >= 2:
             break
         so_lan += 1
         thu[hd["id"]] = time.time()
+        sl[hd["id"]] = sl.get(hd["id"], 0) + 1
         try:
-            cap = doc_chi_tiet(lay_trang_chi_tiet(context, hd["link"]))
-            ct[hd["id"]] = cap
-            if cap:
-                log(f"Đã lấy {len(cap)} thông tin chi tiết cho: {hd['id'][:50]}")
-            else:
-                log(f"Mở được trang chi tiết nhưng không nhận ra thông tin nào: {hd['link']}")
+            ct[hd["id"]] = lay_chi_tiet_hoat_dong(context, hd["id"])
+            log(f"Đã lấy thông tin ngắn ({len(ct[hd['id']])} dòng) cho: {hd['id'][:50]}")
         except Exception as e:
-            log("Không lấy được chi tiết:", type(e).__name__)
+            log("Không lấy được thông tin ngắn:", type(e).__name__, str(e)[:80])
 
 
-def dinh_dang_chi_tiet(cap):
-    dong = []
-    for nhan, gia_tri in cap or []:
-        bt = next((b for k, b in BIEU_TUONG if k in nhan.lower()), "▪️")
-        dong.append(f"{bt} <b>{html.escape(nhan)}:</b> {html.escape(gia_tri)}")
-    return "\n".join(dong)
+def dinh_dang_chi_tiet(dong):
+    ra = []
+    for i, d in enumerate(dong or []):
+        d = d.strip()
+        if i == 0 and d.lower().startswith("thông tin về"):
+            continue                     # dòng tiêu đề lặp lại tên hoạt động
+        d = d.lstrip("-•*– ").strip()
+        if not d:
+            continue
+        nhan, _, gia_tri = d.partition(":")
+        bt = next((b for k, b in BIEU_TUONG if k in (nhan if gia_tri else d).lower()), "▪️")
+        if gia_tri:
+            ra.append(f"{bt} <b>{html.escape(nhan)}:</b>{html.escape(gia_tri)}")
+        else:
+            ra.append(f"{bt} {html.escape(d)}")
+    return "\n".join(ra)
 
 
-def lay_dia_diem(cap):
-    return next((v for n, v in cap or [] if "địa điểm" in n.lower()), "")
+def lay_dia_diem(dong):
+    for d in dong or []:
+        m = re.search(r"địa điểm\s*[:：]\s*(.+)", chuan_hoa(d), re.I)
+        if m:
+            return m.group(1).strip()
+    return ""
 
 
 def dinh_dang_thong_so_slot(hd):
@@ -518,15 +517,12 @@ def tao_bao_cao_dinh_ky(ds, chi_tiet=None):
 
 def tao_tin_hoat_dong(tieu_de, hd, chi_tiet=None):
     chi_tiet_chu = dinh_dang_chi_tiet(chi_tiet)
-    lien_ket = f"<a href=\"{URL_DANH_SACH}\">Mở trang đăng ký</a>"
-    if hd.get("link"):
-        lien_ket = f"<a href=\"{html.escape(hd['link'], quote=True)}\">Xem chi tiết</a> • " + lien_ket
     return (
         f"{tieu_de}\n"
         f"<b>{html.escape(hd['ten'])}</b>\n"
         f"{dinh_dang_thong_so_slot(hd)}\n"
         + (f"{chi_tiet_chu}\n" if chi_tiet_chu else "")
-        + lien_ket
+        + f"<a href=\"{URL_DANH_SACH}\">Mở trang đăng ký</a>"
     )
 
 
@@ -534,7 +530,7 @@ def tao_tin_hoat_dong(tieu_de, hd, chi_tiet=None):
 def doc_trang_thai():
     """Trả về (trạng thái, có_đọc_được_file). Hiểu cả định dạng file cũ."""
     tt = {"hoat_dong": {}, "lan_bao_cuoi": 0.0, "loi_tu": 0.0, "lan_bao_loi": 0.0,
-          "chi_tiet": {}, "chi_tiet_thu": {}}
+          "chi_tiet": {}, "chi_tiet_thu": {}, "chi_tiet_so_lan": {}}
     try:
         du_lieu = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
     except Exception:
@@ -543,7 +539,7 @@ def doc_trang_thai():
         return tt, False
     if isinstance(du_lieu.get("hoat_dong"), dict):
         tt["hoat_dong"] = du_lieu["hoat_dong"]
-        for k in ("chi_tiet", "chi_tiet_thu"):
+        for k in ("chi_tiet", "chi_tiet_thu", "chi_tiet_so_lan"):
             if isinstance(du_lieu.get(k), dict):
                 tt[k] = du_lieu[k]
         for k in ("lan_bao_cuoi", "loi_tu", "lan_bao_loi"):
@@ -559,7 +555,7 @@ def doc_trang_thai():
 def luu_trang_thai(tt):
     if len(tt["hoat_dong"]) > 300:
         tt["hoat_dong"] = dict(list(tt["hoat_dong"].items())[-300:])
-    for k in ("chi_tiet", "chi_tiet_thu"):
+    for k in ("chi_tiet", "chi_tiet_thu", "chi_tiet_so_lan"):
         if len(tt[k]) > 100:
             tt[k] = dict(list(tt[k].items())[-100:])
     tam = FILE_TRANG_THAI.with_suffix(".tmp")
@@ -646,9 +642,10 @@ def main():
                     ds = phan_tich_bang(noi_dung)
                     loi_lien_tiep = 0
                     ghi_nhan_het_loi(tt)
-                    cap_nhat_chi_tiet(context, ds, tt)
+                    cap_nhat_chi_tiet(context, [h for h in ds if h["id"] not in tt["hoat_dong"]], tt)
                     xu_ly_thay_doi(ds, tt, co_nen)
                     co_nen = True
+                    cap_nhat_chi_tiet(context, ds, tt)
                     if can_bao_cao(tt) and gui_tin(tao_bao_cao_dinh_ky(ds, tt["chi_tiet"])):
                         tt["lan_bao_cuoi"] = time.time()
                     luu_trang_thai(tt)
