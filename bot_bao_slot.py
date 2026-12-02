@@ -27,12 +27,13 @@ URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây
 THOI_GIAN_CHAY = 500      # Chạy 8 phút 20 giây mỗi phiên (khớp lịch 10 phút)
-BAO_CAO_MOI_GIO = 1       # Gửi báo cáo định kỳ mỗi 1 tiếng (đổi thành 2 hoặc 3 nếu muốn thưa hơn)
+BAO_CAO_MOI_GIO = 1       # Gửi báo cáo định kỳ mỗi 1 tiếng
 FILE_TRANG_THAI = Path("trang_thai.json")
 FILE_COOKIE = Path("cookies.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
 ocr = ddddocr.DdddOcr(show_ad=False)
+ocr.set_ranges(6)
 
 
 def gui_tin(noi_dung):
@@ -53,7 +54,8 @@ def xu_ly_anh_captcha(img_bytes):
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
     out = Image.alpha_composite(bg, im).convert("L")
     out = out.resize((int(out.width * 2.5), int(out.height * 2.5)), Image.Resampling.LANCZOS)
-    out = ImageEnhance.Contrast(out).enhance(2.2)
+    out = ImageEnhance.Contrast(out).enhance(2.5)
+    out = out.point(lambda p: 255 if p > 180 else p)
     buf = BytesIO()
     out.save(buf, format="PNG")
     return buf.getvalue()
@@ -83,7 +85,7 @@ def dang_nhap_sach(browser):
 
     ly_do_cuoi = "Không tải được trang đăng nhập"
 
-    for lan in range(1, 11):
+    for lan in range(1, 16):
         context = browser.new_context(
             ignore_https_errors=True,
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -111,7 +113,7 @@ def dang_nhap_sach(browser):
             if len(ma_captcha) != 5:
                 ly_do_cuoi = f"OCR đọc chưa đủ 5 ký tự: '{raw_text}'"
                 context.close()
-                time.sleep(3)
+                time.sleep(2.5)
                 continue
 
             page.fill("input[name='mssv']", IUH_USER)
@@ -136,9 +138,9 @@ def dang_nhap_sach(browser):
             ly_do_cuoi = f"Lỗi mạng: {str(e)[:100]}"
 
         context.close()
-        time.sleep(4)
+        time.sleep(3.5)
 
-    raise RuntimeError(f"Đăng nhập thất bại sau 10 phiên sạch! Chi tiết: {ly_do_cuoi}")
+    raise RuntimeError(f"Đăng nhập thất bại sau 15 phiên sạch! Chi tiết: {ly_do_cuoi}")
 
 
 def phan_tich_bang(html_text):
@@ -152,20 +154,34 @@ def phan_tich_bang(html_text):
         cols = [col.get_text(strip=True) for col in row.find_all(["td", "th"])]
         if len(cols) >= 6:
             stt, ten_hd, hoc_ky, diem, han_dk, trang_thai = cols[:6]
+            da_dk = None
+            tong_slot = None
             con_cho = 0
+
             match = re.search(r"\((\d+)\s*/\s*(\d+)\)", ten_hd)
             if match:
-                con_cho = max(int(match.group(2)) - int(match.group(1)), 0)
+                da_dk = int(match.group(1))
+                tong_slot = int(match.group(2))
+                con_cho = max(tong_slot - da_dk, 0)
             elif "đã đủ số lượng" not in trang_thai.lower():
                 con_cho = 1
 
-            hd_id = re.sub(r"\(\d+\s*/\s*(\d+)\)", "", ten_hd).strip()
+            ten_sach = re.sub(r"\(\d+\s*/\s*(\d+)\)", "", ten_hd).strip()
             ket_qua.append({
-                "id": hd_id,
-                "ten": f"{ten_hd} ({diem}đ - Hạn: {han_dk})",
+                "id": ten_sach,
+                "ten": f"{ten_sach} ({diem}đ - Hạn: {han_dk})",
+                "da_dk": da_dk,
+                "tong_slot": tong_slot,
                 "con_cho": con_cho,
             })
     return ket_qua
+
+
+def dinh_dang_thong_so_slot(hd):
+    icon_cho = "🟢" if hd["con_cho"] > 0 else "🔴"
+    if hd["da_dk"] is not None and hd["tong_slot"] is not None:
+        return f"Đã đăng ký: <b>{hd['da_dk']}/{hd['tong_slot']}</b> | {icon_cho} Còn trống: <b>{hd['con_cho']}</b>"
+    return f"{icon_cho} Còn trống: <b>{hd['con_cho']}</b>"
 
 
 def tao_bao_cao_dinh_ky(ds):
@@ -178,7 +194,7 @@ def tao_bao_cao_dinh_ky(ds):
         mo_ta_ds = "<i>Hiện tại không có sự kiện nào trong danh sách.</i>"
     else:
         danh_sach_chu = "\n".join(
-            f"• {html.escape(h['ten'])} — <b>Còn: {h['con_cho']}</b>" for h in ds
+            f"• {html.escape(h['ten'])}\n   └ {dinh_dang_thong_so_slot(h)}" for h in ds
         )
         mo_ta_ds = f"<i>Danh sách hiện tại:</i>\n{danh_sach_chu}"
 
@@ -187,7 +203,7 @@ def tao_bao_cao_dinh_ky(ds):
         f"📊 <b>IUH ĐRL — BÁO CÁO ĐỊNH KỲ</b> <i>({BAO_CAO_MOI_GIO} tiếng / lần)</i>\n\n"
         f"⏰ {gio_vn:%H:%M • %d/%m/%Y}\n\n"
         f"🟢 Bot hoạt động bình thường • Quét mỗi {CHU_KY_QUET}s\n\n"
-        f"📋 <b>{so_hd} hoạt động</b> | {icon_cho} <b>Còn chỗ: {tong_cho}</b>\n\n"
+        f"📋 <b>{so_hd} hoạt động</b> | {icon_cho} <b>Tổng còn trống: {tong_cho}</b>\n\n"
         f"{mo_ta_ds}\n\n"
         f"🔔 <i>Bot sẽ báo ngay khi có hoạt động mới hoặc xuất hiện slot trống.</i>"
     )
@@ -241,11 +257,10 @@ def main():
                         tieu_de = "🟢 <b>IUH ĐRL — VỪA CÓ SLOT TRỐNG</b>"
 
                     if tieu_de:
-                        icon_cho = "🟢" if hd["con_cho"] > 0 else "🔴"
                         tin = (
                             f"{tieu_de}\n\n"
                             f"📌 {html.escape(hd['ten'])}\n\n"
-                            f"{icon_cho} <b>Còn chỗ: {hd['con_cho']}</b>\n\n"
+                            f"📊 {dinh_dang_thong_so_slot(hd)}\n\n"
                             f"👉 <a href='{URL_DANH_SACH}'>Bấm vào đây để đăng ký ngay</a>"
                         )
                         gui_tin(tin)
@@ -253,7 +268,6 @@ def main():
 
                 trang_thai = moi
 
-                # Chỉ gửi báo cáo định kỳ khi đã trôi qua đủ số tiếng cấu hình (BAO_CAO_MOI_GIO)
                 hien_tai = time.time()
                 if hien_tai - lan_bao_cuoi >= BAO_CAO_MOI_GIO * 3600:
                     gui_tin(tao_bao_cao_dinh_ky(ds))
