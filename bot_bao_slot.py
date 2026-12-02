@@ -9,6 +9,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urljoin
 import ddddocr
 import requests
 from bs4 import BeautifulSoup
@@ -40,6 +41,17 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 MARKER_BANG = "Hoạt động(T/gia)"
+
+# Các nhãn thông tin trong trang chi tiết hoạt động mà bot sẽ lấy và gửi kèm tin nhắn
+TU_KHOA_CHI_TIET = (
+    "địa điểm", "thời gian", "thời hạn", "ngày", "giờ", "tập trung", "đối tượng", "nội dung",
+    "hình thức", "số lượng", "đơn vị", "liên hệ", "ghi chú", "yêu cầu", "trang phục",
+)
+BIEU_TUONG = (
+    ("địa điểm", "📍"), ("thời gian", "🕒"), ("thời hạn", "🕒"), ("ngày", "🕒"), ("giờ", "🕒"),
+    ("tập trung", "🕒"), ("đối tượng", "👥"), ("nội dung", "📝"),
+)
+SO_THONG_TIN_TOI_DA = 8
 
 ocr = ddddocr.DdddOcr(show_ad=False)
 NGAN_SACH = {"dang_nhap": SO_LAN_DANG_NHAP}
@@ -341,9 +353,15 @@ def phan_tich_bang(html_text):
 
     ket_qua = []
     for row in target_table.find_all("tr"):
-        cols = [" ".join(chuan_hoa(col.get_text(" ", strip=True)).split())
-                for col in row.find_all(["td", "th"], recursive=False)]
+        o_hang = row.find_all(["td", "th"], recursive=False)
+        cols = [" ".join(chuan_hoa(col.get_text(" ", strip=True)).split()) for col in o_hang]
         if len(cols) >= 6 and cols[0].lower() not in ("tt", "stt"):
+            link = ""
+            a = o_hang[1].find("a", href=True)
+            if a:
+                href = a["href"].strip()
+                if href and not href.lower().startswith(("javascript", "#", "mailto")):
+                    link = urljoin(URL_DANH_SACH, href)
             stt, ten_hd, hoc_ky, diem, han_dk, trang_thai = cols[:6]
             da_dk = None
             tong_slot = None
@@ -364,8 +382,99 @@ def phan_tich_bang(html_text):
                 "da_dk": da_dk,
                 "tong_slot": tong_slot,
                 "con_cho": con_cho,
+                "link": link,
             })
     return ket_qua
+
+
+# ---------------------------------------------------------------- Chi tiết hoạt động
+def doc_chi_tiet(html_text):
+    """Đọc trang chi tiết: lấy các cặp 'Nhãn: giá trị' (địa điểm, thời gian, đối tượng...).
+    Hiểu cả bảng 2 cột, thẻ dt/dd và các dòng dạng 'Địa điểm: ...'."""
+    soup = BeautifulSoup(html_text or "", "html.parser")
+    for t in soup(["script", "style", "nav", "header", "footer", "noscript"]):
+        t.decompose()
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+
+    cap = []
+    da_co = set()
+
+    def them(nhan, gia_tri):
+        nhan = " ".join(chuan_hoa(nhan).split()).strip(" :：")
+        gia_tri = " ".join(chuan_hoa(gia_tri).split()).strip()
+        if not nhan or not gia_tri or len(nhan) > 40 or nhan.lower() in da_co:
+            return
+        if not any(k in nhan.lower() for k in TU_KHOA_CHI_TIET):
+            return
+        da_co.add(nhan.lower())
+        cap.append([nhan, gia_tri[:250]])
+
+    for row in soup.find_all("tr"):
+        o = row.find_all(["td", "th"], recursive=False)
+        if len(o) == 2:
+            them(o[0].get_text(" "), o[1].get_text(" "))
+    for dt in soup.find_all("dt"):
+        dd = dt.find_next_sibling("dd")
+        if dd:
+            them(dt.get_text(" "), dd.get_text(" "))
+    khoi = soup.find_all(["p", "li"]) + [
+        d for d in soup.find_all("div") if not d.find(["div", "p", "table", "li"])
+    ]
+    for el in khoi:
+        for dong in el.get_text(" ").split("\n"):
+            m = re.match(r"^\s*([^:：]{2,40})[:：]\s*(.+)$", dong)
+            if m:
+                them(m.group(1), m.group(2))
+    return cap[:SO_THONG_TIN_TOI_DA]
+
+
+def lay_trang_chi_tiet(context, link):
+    p = context.new_page()
+    try:
+        p.goto(link, wait_until="domcontentloaded", timeout=20000)
+        noi_dung = lay_html_an_toan(p, 3)
+    finally:
+        dong_context(p)
+    if not noi_dung or "security_code" in chuan_hoa(noi_dung):
+        raise RuntimeError("Trang chi tiết không tải được hoặc bị yêu cầu đăng nhập")
+    return noi_dung
+
+
+def cap_nhat_chi_tiet(context, ds, tt):
+    """Mỗi hoạt động chỉ mở trang chi tiết 1 lần rồi nhớ lại. Lỗi thì thử lại sau 5 phút, tối đa 3 trang mỗi lần quét."""
+    ct, thu = tt["chi_tiet"], tt["chi_tiet_thu"]
+    so_lan = 0
+    for hd in ds:
+        if hd["id"] in ct or not hd.get("link"):
+            continue
+        if time.time() - thu.get(hd["id"], 0) < 300:
+            continue
+        if so_lan >= 3:
+            break
+        so_lan += 1
+        thu[hd["id"]] = time.time()
+        try:
+            cap = doc_chi_tiet(lay_trang_chi_tiet(context, hd["link"]))
+            ct[hd["id"]] = cap
+            if cap:
+                log(f"Đã lấy {len(cap)} thông tin chi tiết cho: {hd['id'][:50]}")
+            else:
+                log(f"Mở được trang chi tiết nhưng không nhận ra thông tin nào: {hd['link']}")
+        except Exception as e:
+            log("Không lấy được chi tiết:", type(e).__name__)
+
+
+def dinh_dang_chi_tiet(cap):
+    dong = []
+    for nhan, gia_tri in cap or []:
+        bt = next((b for k, b in BIEU_TUONG if k in nhan.lower()), "▪️")
+        dong.append(f"{bt} <b>{html.escape(nhan)}:</b> {html.escape(gia_tri)}")
+    return "\n".join(dong)
+
+
+def lay_dia_diem(cap):
+    return next((v for n, v in cap or [] if "địa điểm" in n.lower()), "")
 
 
 def dinh_dang_thong_so_slot(hd):
@@ -379,7 +488,8 @@ def dinh_dang_thong_so_slot(hd):
     return f"{icon_cho} Còn trống: <b>{hd['con_cho']}</b>"
 
 
-def tao_bao_cao_dinh_ky(ds):
+def tao_bao_cao_dinh_ky(ds, chi_tiet=None):
+    chi_tiet = chi_tiet or {}
     so_hd = len(ds)
     tong_cho = sum(h["con_cho"] for h in ds)
     icon_cho = "🟢" if tong_cho > 0 else "🔴"
@@ -389,7 +499,9 @@ def tao_bao_cao_dinh_ky(ds):
         mo_ta_ds = "<i>Hiện tại không có sự kiện nào trong danh sách.</i>"
     else:
         danh_sach_chu = "\n".join(
-            f"• {html.escape(h['ten'])}\n   └ {dinh_dang_thong_so_slot(h)}" for h in ds
+            f"• {html.escape(h['ten'])}\n   └ {dinh_dang_thong_so_slot(h)}"
+            + (f"\n   📍 {html.escape(lay_dia_diem(chi_tiet.get(h['id'])))}" if lay_dia_diem(chi_tiet.get(h["id"])) else "")
+            for h in ds
         )
         mo_ta_ds = f"<i>Danh sách hiện tại:</i>\n{danh_sach_chu}"
 
@@ -404,19 +516,25 @@ def tao_bao_cao_dinh_ky(ds):
     )
 
 
-def tao_tin_hoat_dong(tieu_de, hd):
+def tao_tin_hoat_dong(tieu_de, hd, chi_tiet=None):
+    chi_tiet_chu = dinh_dang_chi_tiet(chi_tiet)
+    lien_ket = f"<a href=\"{URL_DANH_SACH}\">Mở trang đăng ký</a>"
+    if hd.get("link"):
+        lien_ket = f"<a href=\"{html.escape(hd['link'], quote=True)}\">Xem chi tiết</a> • " + lien_ket
     return (
         f"{tieu_de}\n"
         f"<b>{html.escape(hd['ten'])}</b>\n"
         f"{dinh_dang_thong_so_slot(hd)}\n"
-        f"<a href=\"{URL_DANH_SACH}\">Mở trang đăng ký</a>"
+        + (f"{chi_tiet_chu}\n" if chi_tiet_chu else "")
+        + lien_ket
     )
 
 
 # ---------------------------------------------------------------- Trạng thái
 def doc_trang_thai():
     """Trả về (trạng thái, có_đọc_được_file). Hiểu cả định dạng file cũ."""
-    tt = {"hoat_dong": {}, "lan_bao_cuoi": 0.0, "loi_tu": 0.0, "lan_bao_loi": 0.0}
+    tt = {"hoat_dong": {}, "lan_bao_cuoi": 0.0, "loi_tu": 0.0, "lan_bao_loi": 0.0,
+          "chi_tiet": {}, "chi_tiet_thu": {}}
     try:
         du_lieu = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
     except Exception:
@@ -425,6 +543,9 @@ def doc_trang_thai():
         return tt, False
     if isinstance(du_lieu.get("hoat_dong"), dict):
         tt["hoat_dong"] = du_lieu["hoat_dong"]
+        for k in ("chi_tiet", "chi_tiet_thu"):
+            if isinstance(du_lieu.get(k), dict):
+                tt[k] = du_lieu[k]
         for k in ("lan_bao_cuoi", "loi_tu", "lan_bao_loi"):
             try:
                 tt[k] = float(du_lieu.get(k) or 0)
@@ -438,6 +559,9 @@ def doc_trang_thai():
 def luu_trang_thai(tt):
     if len(tt["hoat_dong"]) > 300:
         tt["hoat_dong"] = dict(list(tt["hoat_dong"].items())[-300:])
+    for k in ("chi_tiet", "chi_tiet_thu"):
+        if len(tt[k]) > 100:
+            tt[k] = dict(list(tt[k].items())[-100:])
     tam = FILE_TRANG_THAI.with_suffix(".tmp")
     tam.write_text(json.dumps(tt, ensure_ascii=False), encoding="utf-8")
     tam.replace(FILE_TRANG_THAI)
@@ -460,7 +584,7 @@ def xu_ly_thay_doi(ds, tt, co_nen):
         elif truoc <= 0 < hd["con_cho"]:
             tieu_de = "🟢 <b>Vừa có slot trống</b>"
 
-        if tieu_de and not gui_tin(tao_tin_hoat_dong(tieu_de, hd)):
+        if tieu_de and not gui_tin(tao_tin_hoat_dong(tieu_de, hd, tt["chi_tiet"].get(hd["id"]))):
             continue                       # gửi lỗi: giữ trạng thái cũ để lần quét sau báo lại
         cu[hd["id"]] = hd["con_cho"]
 
@@ -522,9 +646,10 @@ def main():
                     ds = phan_tich_bang(noi_dung)
                     loi_lien_tiep = 0
                     ghi_nhan_het_loi(tt)
+                    cap_nhat_chi_tiet(context, ds, tt)
                     xu_ly_thay_doi(ds, tt, co_nen)
                     co_nen = True
-                    if can_bao_cao(tt) and gui_tin(tao_bao_cao_dinh_ky(ds)):
+                    if can_bao_cao(tt) and gui_tin(tao_bao_cao_dinh_ky(ds, tt["chi_tiet"])):
                         tt["lan_bao_cuoi"] = time.time()
                     luu_trang_thai(tt)
                     log(f"Quét xong: {len(ds)} hoạt động, còn chỗ: {sum(h['con_cho'] for h in ds)}")
