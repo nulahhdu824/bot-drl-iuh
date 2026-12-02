@@ -5,6 +5,7 @@ import os
 import random
 import re
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -25,45 +26,115 @@ URL_BASE = "https://doantn.iuh.edu.vn"
 URL_LOGIN = f"{URL_BASE}/login.html"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
-CHU_KY_QUET = 15          # Quét mỗi 15 giây
+CHU_KY_QUET = 15          # Quét mỗi 15 giây (có lệch ngẫu nhiên +-3s)
 THOI_GIAN_CHAY = 560      # Trực 9 phút 20 giây mỗi phiên (khớp lịch 10 phút)
 BAO_CAO_MOI_GIO = 1       # Gửi báo cáo định kỳ mỗi 1 tiếng
+SO_LAN_DANG_NHAP = 6      # Tổng số lần thử đăng nhập tối đa trong MỘT lần chạy
+NGUONG_BAO_LOI = 25 * 60  # Lỗi kéo dài quá 25 phút mới báo Telegram
+NHAC_LAI_LOI = 3 * 3600   # Lỗi vẫn còn thì 3 tiếng nhắc lại 1 lần
 FILE_TRANG_THAI = Path("trang_thai.json")
 FILE_COOKIE = Path("cookies.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+MARKER_BANG = "Hoạt động(T/gia)"
 
 ocr = ddddocr.DdddOcr(show_ad=False)
+NGAN_SACH = {"dang_nhap": SO_LAN_DANG_NHAP}
 
 
+class SaiTaiKhoan(Exception):
+    """Web báo sai tài khoản/mật khẩu: dừng ngay, không thử tiếp để tránh khóa tài khoản."""
+
+
+class DangNhapThatBai(Exception):
+    """Hết số lần thử đăng nhập của phiên chạy này."""
+
+
+def chuan_hoa(chu):
+    return unicodedata.normalize("NFC", chu or "")
+
+
+def log(*args):
+    print(f"{datetime.now(MUI_GIO_VN):%H:%M:%S}", *args, flush=True)
+
+
+# ---------------------------------------------------------------- Telegram
 def gui_tin(noi_dung):
     """Gửi tin nhắn Telegram và trả về True nếu gửi thành công"""
     if not BOT_TOKEN:
         return False
-    for _ in range(2):
+    for lan in range(3):
         try:
             res = requests.post(
                 f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
                 json={"chat_id": CHAT_ID, "text": noi_dung, "parse_mode": "HTML", "disable_web_page_preview": True},
-                timeout=10,
+                timeout=15,
             )
             if res.status_code == 200:
                 return True
-        except Exception:
-            time.sleep(1)
+            if res.status_code == 429:
+                try:
+                    cho = int(res.json().get("parameters", {}).get("retry_after", 3))
+                except Exception:
+                    cho = 3
+                time.sleep(min(cho, 30))
+                continue
+            log("Telegram trả mã", res.status_code)
+        except Exception as e:
+            # Không in nguyên lỗi vì trong đó có token
+            log("Telegram lỗi:", type(e).__name__)
+        time.sleep(1 + lan)
     return False
 
 
-def lay_html_an_toan(page):
-    """Đợi trang tải ổn định hoàn toàn rồi mới lấy HTML"""
-    for _ in range(5):
+# ---------------------------------------------------------------- Trang web
+def lay_html_an_toan(page, so_lan=6):
+    """Đợi trang tải xong rồi mới lấy HTML. Nếu trang đang tự chuyển hướng thì thử lại."""
+    for _ in range(so_lan):
         try:
-            page.wait_for_load_state("networkidle", timeout=15000)
+            page.wait_for_load_state("load", timeout=15000)
             return page.content()
         except Exception:
-            time.sleep(0.8)
+            time.sleep(1.0)
     return ""
 
 
+def tai_trang_danh_sach(page):
+    page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=30000)
+    return lay_html_an_toan(page)
+
+
+def da_dang_nhap(noi_dung):
+    """Đã đăng nhập nếu thấy bảng hoạt động, hoặc các tab của trang Đoàn viên mà không còn form đăng nhập."""
+    n = chuan_hoa(noi_dung)
+    if MARKER_BANG in n:
+        return True
+    if "security_code" in n:
+        return False
+    return any(k in n for k in ("Đăng ký tham gia", "Thông tin Đoàn phí", "Hoạt động đã tham gia"))
+
+
+def doc_thong_bao_loi(html_text):
+    soup = BeautifulSoup(html_text or "", "html.parser")
+    for tag in soup.find_all(class_=re.compile(r"alert|error|danger|warning", re.I)):
+        chu = " ".join(chuan_hoa(tag.get_text(" ")).split())
+        if chu:
+            return chu[:120]
+    return ""
+
+
+def la_sai_tai_khoan(chu):
+    chu = chuan_hoa(chu).lower()
+    return bool(
+        re.search(r"mật khẩu|tài khoản|mssv|tên đăng nhập|password", chu)
+        and re.search(r"sai|không đúng|không chính xác|không tồn tại|khóa|incorrect|invalid", chu)
+    )
+
+
+# ---------------------------------------------------------------- Captcha
 def xu_ly_anh_captcha(img_bytes):
     """Ghép nền trắng, phóng to 2.5x và tăng tương phản chuẩn"""
     im = Image.open(BytesIO(img_bytes)).convert("RGBA")
@@ -76,114 +147,212 @@ def xu_ly_anh_captcha(img_bytes):
     return buf.getvalue()
 
 
+def anh_nen_trang(img_bytes):
+    """Chỉ ghép nền trắng, giữ nguyên kích thước (một cách xử lý khác để đọc OCR)"""
+    im = Image.open(BytesIO(img_bytes)).convert("RGBA")
+    bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+    buf = BytesIO()
+    Image.alpha_composite(bg, im).convert("RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def trich_xuat_anh_captcha(page):
-    """Lấy ảnh trực tiếp từ thẻ img trên trình duyệt bằng Canvas"""
-    data_url = page.evaluate("""() => {
-        const img = document.querySelector("img[src*='captcha']");
-        if (!img || !img.complete || img.naturalWidth === 0) return "";
-        const canvas = document.createElement("canvas");
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        const ctx = canvas.getContext("2d");
-        ctx.fillStyle = "#FFFFFF";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0);
-        return canvas.toDataURL("image/png");
-    }""")
-    if not data_url or "," not in data_url:
+    """Lấy ảnh trực tiếp từ thẻ img trên trình duyệt bằng Canvas, lỗi thì chụp ảnh phần tử"""
+    try:
+        data_url = page.evaluate("""() => {
+            const img = document.querySelector("img[src*='captcha']");
+            if (!img || !img.complete || img.naturalWidth === 0) return "";
+            const canvas = document.createElement("canvas");
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0);
+            return canvas.toDataURL("image/png");
+        }""")
+        if data_url and "," in data_url:
+            return base64.b64decode(data_url.split(",", 1)[1])
+    except Exception:
+        pass
+    try:
+        return page.locator("img[src*='captcha']").first.screenshot(timeout=5000)
+    except Exception:
         return b""
-    return base64.b64decode(data_url.split(",", 1)[1])
+
+
+def doc_captcha(img_bytes, lan):
+    """Thử 2 cách xử lý ảnh (đổi thứ tự theo lần thử), lấy kết quả đủ đúng 5 ký tự."""
+    cach = [xu_ly_anh_captcha, anh_nen_trang]
+    if lan % 2 == 0:
+        cach.reverse()
+    tho = ""
+    for f in cach:
+        try:
+            tho = ocr.classification(f(img_bytes)).strip()
+        except Exception:
+            continue
+        ma = re.sub(r"[^a-zA-Z0-9]", "", tho)
+        if len(ma) == 5:
+            return ma, tho
+    return "", tho
+
+
+# ---------------------------------------------------------------- Đăng nhập
+def dong_context(context):
+    try:
+        if context:
+            context.close()
+    except Exception:
+        pass
+
+
+def luu_phien(context):
+    FILE_COOKIE.write_text(json.dumps(context.storage_state()), encoding="utf-8")
+
+
+def xoa_phien_da_luu():
+    try:
+        FILE_COOKIE.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def khoi_phuc_phien(browser):
+    """Dùng lại phiên đăng nhập đã lưu. Còn hạn thì khỏi đăng nhập + giải Captcha lại."""
+    if not FILE_COOKIE.exists():
+        return None
+    context = None
+    try:
+        du_lieu = json.loads(FILE_COOKIE.read_text(encoding="utf-8"))
+        if isinstance(du_lieu, list):          # định dạng cũ: chỉ có danh sách cookie
+            du_lieu = {"cookies": du_lieu, "origins": []}
+        context = browser.new_context(storage_state=du_lieu, ignore_https_errors=True, user_agent=USER_AGENT)
+        context.set_default_timeout(20000)
+        page = context.new_page()
+        noi_dung = tai_trang_danh_sach(page)
+        if da_dang_nhap(noi_dung):
+            return context, page, noi_dung
+    except Exception as e:
+        log("Không dùng lại được phiên cũ:", type(e).__name__)
+    dong_context(context)
+    xoa_phien_da_luu()
+    return None
+
+
+def thu_dang_nhap_mot_lan(browser, lan):
+    """Thử đăng nhập 1 lần. Thành công trả về ((context, page, html), ''), thất bại trả về (None, lý do)."""
+    context = browser.new_context(ignore_https_errors=True, user_agent=USER_AGENT)
+    context.set_default_timeout(20000)
+    page = context.new_page()
+    thong_bao = []
+    page.on("dialog", lambda d: (thong_bao.append(d.message), d.accept()))
+    ly_do = "Không tải được trang đăng nhập"
+    try:
+        page.goto(URL_LOGIN, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_selector("#frmLogin", timeout=15000)
+        page.wait_for_function(
+            "() => { const img = document.querySelector(\"img[src*='captcha']\"); return img && img.complete && img.naturalWidth > 10; }",
+            timeout=15000,
+        )
+        time.sleep(random.uniform(0.8, 1.5))
+
+        raw_bytes = trich_xuat_anh_captcha(page)
+        if not raw_bytes:
+            ly_do = "Không lấy được ảnh Captcha"
+        else:
+            ma_captcha, raw_text = doc_captcha(raw_bytes, lan)
+            if not ma_captcha:
+                ly_do = f"OCR đọc chưa đủ 5 ký tự: '{raw_text}'"
+            else:
+                page.fill("input[name='mssv']", IUH_USER)
+                time.sleep(0.3)
+                page.fill("input[name='password']", IUH_PASS)
+                time.sleep(0.3)
+                page.fill("input[name='security_code']", ma_captcha)
+                time.sleep(0.4)
+                page.click("input[name='btLogin'], button[name='btLogin']")
+                try:
+                    page.wait_for_url(lambda u: "login" not in u.lower(), timeout=12000)
+                except Exception:
+                    pass        # vẫn ở trang login (sai captcha) hoặc đăng nhập kiểu ajax
+                time.sleep(1.0)
+                loi_tren_trang = doc_thong_bao_loi(lay_html_an_toan(page, 2))
+
+                noi_dung = tai_trang_danh_sach(page)
+                if da_dang_nhap(noi_dung):
+                    return (context, page, noi_dung), ""
+
+                loi = " | ".join([t for t in thong_bao + [loi_tren_trang] if t])
+                if la_sai_tai_khoan(loi):
+                    raise SaiTaiKhoan(f"Web báo sai tài khoản/mật khẩu: {loi}. Bot dừng thử để tránh khóa tài khoản.")
+                ly_do = f"Web báo: {loi}" if loi else f"Sai Captcha ({ma_captcha})"
+    except SaiTaiKhoan:
+        dong_context(context)
+        raise
+    except Exception as e:
+        ly_do = f"Lỗi: {type(e).__name__}: {str(e)[:100]}"
+    dong_context(context)
+    return None, ly_do
 
 
 def dang_nhap_sach(browser):
-    """Khôi phục đúng nhịp nghỉ tự nhiên của bản 15:32 để vượt WAF trường"""
+    """Đăng nhập mới. Giới hạn tổng số lần thử, giãn cách tăng dần để không dồn dập vào trang trường."""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
-    ly_do_cuoi = "Không tải được trang đăng nhập"
+    ly_do_cuoi = "Chưa thử"
+    lan = 0
+    while NGAN_SACH["dang_nhap"] > 0:
+        NGAN_SACH["dang_nhap"] -= 1
+        lan += 1
+        kq, ly_do = thu_dang_nhap_mot_lan(browser, lan)
+        if kq:
+            context, page, noi_dung = kq
+            try:
+                luu_phien(context)
+            except Exception as e:
+                log("Không lưu được phiên:", type(e).__name__)
+            log(f"Đăng nhập OK ở lần thử {lan}")
+            return context, page, noi_dung
+        ly_do_cuoi = ly_do
+        log(f"Đăng nhập lần {lan} chưa được: {ly_do}")
+        if NGAN_SACH["dang_nhap"] > 0:
+            time.sleep(min(4 * lan, 20) + random.uniform(0, 3))
 
-    for lan in range(1, 11):
-        context = browser.new_context(
-            ignore_https_errors=True,
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        )
-        page = context.new_page()
-        try:
-            page.goto(URL_LOGIN, wait_until="networkidle", timeout=30000)
-            page.wait_for_selector("#frmLogin", timeout=10000)
-            page.wait_for_function(
-                "() => { const img = document.querySelector(\"img[src*='captcha']\"); return img && img.complete && img.naturalWidth > 10; }",
-                timeout=10000,
-            )
-            time.sleep(1.0)
-
-            raw_bytes = trich_xuat_anh_captcha(page)
-            if not raw_bytes:
-                ly_do_cuoi = "Tường lửa trường tạm ẩn ảnh Captcha"
-                context.close()
-                time.sleep(5)
-                continue
-
-            clean_png = xu_ly_anh_captcha(raw_bytes)
-            raw_text = ocr.classification(clean_png).strip()
-            ma_captcha = re.sub(r"[^a-zA-Z0-9]", "", raw_text)[:5]
-            if len(ma_captcha) != 5:
-                ly_do_cuoi = f"OCR đọc chưa đủ 5 ký tự: '{raw_text}'"
-                context.close()
-                time.sleep(3)
-                continue
-
-            # Giả lập tốc độ gõ tự nhiên để không bị WAF chặn
-            page.fill("input[name='mssv']", IUH_USER)
-            time.sleep(0.3)
-            page.fill("input[name='password']", IUH_PASS)
-            time.sleep(0.3)
-            page.fill("input[name='security_code']", ma_captcha)
-            time.sleep(0.4)
-            page.click("input[name='btLogin'], button[name='btLogin']")
-            page.wait_for_load_state("networkidle", timeout=20000)
-            time.sleep(1.0)
-
-            page.goto(URL_DANH_SACH, wait_until="networkidle", timeout=25000)
-            noi_dung = lay_html_an_toan(page)
-            if "Hoạt động(T/gia)" in noi_dung:
-                FILE_COOKIE.write_text(json.dumps(context.cookies()), encoding="utf-8")
-                return context, page, noi_dung
-
-            soup_err = BeautifulSoup(noi_dung, "html.parser")
-            alert = soup_err.find(class_=re.compile(r"alert|error|danger|warning|msg", re.I))
-            if alert and alert.get_text(strip=True):
-                ly_do_cuoi = f"Web báo: {alert.get_text(strip=True)}"
-            else:
-                ly_do_cuoi = f"Sai Captcha ({ma_captcha}) ở lần {lan}"
-        except Exception as e:
-            ly_do_cuoi = f"Lỗi mạng: {str(e)[:100]}"
-
-        context.close()
-        time.sleep(5)
-
-    raise RuntimeError(f"Đăng nhập thất bại sau 10 phiên sạch! Chi tiết: {ly_do_cuoi}")
+    raise DangNhapThatBai(f"Đăng nhập thất bại sau {lan} lần thử. Lý do cuối: {ly_do_cuoi}")
 
 
+def mo_phien(browser):
+    kq = khoi_phuc_phien(browser)
+    if kq:
+        log("Dùng lại phiên đăng nhập đã lưu")
+        return kq
+    return dang_nhap_sach(browser)
+
+
+# ---------------------------------------------------------------- Đọc bảng
 def phan_tich_bang(html_text):
     soup = BeautifulSoup(html_text, "html.parser")
-    target_table = next((t for t in soup.find_all("table") if "Hoạt động(T/gia)" in t.get_text()), None)
-    if not target_table:
+    ung_vien = [t for t in soup.find_all("table") if MARKER_BANG in chuan_hoa(t.get_text())]
+    if not ung_vien:
         return []
+    target_table = min(ung_vien, key=lambda t: len(t.get_text()))   # bảng trong cùng, không phải bảng bao ngoài
 
     ket_qua = []
-    for row in target_table.find_all("tr")[1:]:
-        cols = [col.get_text(strip=True) for col in row.find_all(["td", "th"])]
-        if len(cols) >= 6:
+    for row in target_table.find_all("tr"):
+        cols = [" ".join(chuan_hoa(col.get_text(" ", strip=True)).split())
+                for col in row.find_all(["td", "th"], recursive=False)]
+        if len(cols) >= 6 and cols[0].lower() not in ("tt", "stt"):
             stt, ten_hd, hoc_ky, diem, han_dk, trang_thai = cols[:6]
             da_dk = None
             tong_slot = None
             con_cho = 0
 
-            match = re.search(r"\((\d+)\s*/\s*(\d+)\)", ten_hd)
-            if match:
-                da_dk = int(match.group(1))
-                tong_slot = int(match.group(2))
+            so = re.findall(r"\((\d+)\s*/\s*(\d+)\)", ten_hd)
+            if so:
+                da_dk = int(so[-1][0])
+                tong_slot = int(so[-1][1])
                 con_cho = max(tong_slot - da_dk, 0)
             elif "đã đủ số lượng" not in trang_thai.lower():
                 con_cho = 1
@@ -235,8 +404,165 @@ def tao_bao_cao_dinh_ky(ds):
     )
 
 
-def main():
+def tao_tin_hoat_dong(tieu_de, hd):
+    return (
+        f"{tieu_de}\n"
+        f"<b>{html.escape(hd['ten'])}</b>\n"
+        f"{dinh_dang_thong_so_slot(hd)}\n"
+        f"<a href=\"{URL_DANH_SACH}\">Mở trang đăng ký</a>"
+    )
+
+
+# ---------------------------------------------------------------- Trạng thái
+def doc_trang_thai():
+    """Trả về (trạng thái, có_đọc_được_file). Hiểu cả định dạng file cũ."""
+    tt = {"hoat_dong": {}, "lan_bao_cuoi": 0.0, "loi_tu": 0.0, "lan_bao_loi": 0.0}
     try:
         du_lieu = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
-        trang_thai = du_lieu.get("hoat_dong", du_lieu) if isinstance(du_lieu, dict) else {}
-        lan_bao_cuoi =
+    except Exception:
+        return tt, False
+    if not isinstance(du_lieu, dict):
+        return tt, False
+    if isinstance(du_lieu.get("hoat_dong"), dict):
+        tt["hoat_dong"] = du_lieu["hoat_dong"]
+        for k in ("lan_bao_cuoi", "loi_tu", "lan_bao_loi"):
+            try:
+                tt[k] = float(du_lieu.get(k) or 0)
+            except (TypeError, ValueError):
+                pass
+    else:
+        tt["hoat_dong"] = {k: v for k, v in du_lieu.items() if isinstance(v, (int, float)) and k != "lan_bao_cuoi"}
+    return tt, True
+
+
+def luu_trang_thai(tt):
+    if len(tt["hoat_dong"]) > 300:
+        tt["hoat_dong"] = dict(list(tt["hoat_dong"].items())[-300:])
+    tam = FILE_TRANG_THAI.with_suffix(".tmp")
+    tam.write_text(json.dumps(tt, ensure_ascii=False), encoding="utf-8")
+    tam.replace(FILE_TRANG_THAI)
+
+
+def xu_ly_thay_doi(ds, tt, co_nen):
+    """Báo hoạt động mới / slot vừa mở. co_nen=False nghĩa là chưa có file trạng thái (lần đầu hoặc bị mất):
+    chỉ ghi nhớ làm mốc, không báo 'hoạt động mới' để khỏi spam."""
+    cu = tt["hoat_dong"]
+    for hd in ds:
+        truoc = cu.get(hd["id"])
+        if isinstance(truoc, dict):
+            truoc = truoc.get("con_cho")
+        tieu_de = None
+        if truoc is None:
+            if co_nen:
+                tieu_de = "🆕 <b>Hoạt động mới</b>"
+            elif hd["con_cho"] > 0:
+                tieu_de = "🟢 <b>Đang có slot trống</b>"
+        elif truoc <= 0 < hd["con_cho"]:
+            tieu_de = "🟢 <b>Vừa có slot trống</b>"
+
+        if tieu_de and not gui_tin(tao_tin_hoat_dong(tieu_de, hd)):
+            continue                       # gửi lỗi: giữ trạng thái cũ để lần quét sau báo lại
+        cu[hd["id"]] = hd["con_cho"]
+
+
+def can_bao_cao(tt):
+    gio = BAO_CAO_MOI_GIO * 3600
+    if tt["lan_bao_cuoi"] > 0:
+        return time.time() - tt["lan_bao_cuoi"] >= gio - 300
+    # Chưa có mốc (file trạng thái mất hoặc chạy lần đầu): chỉ báo ở 10 phút đầu mỗi giờ
+    return datetime.now(MUI_GIO_VN).minute < 10
+
+
+def ghi_nhan_loi(tt, co_tt, noi_dung, ngay_lap_tuc=False):
+    """Chỉ báo Telegram khi lỗi kéo dài, và chỉ 1 lần (3 tiếng nhắc lại), không báo mỗi lần lỗi."""
+    bay_gio = time.time()
+    if not tt["loi_tu"]:
+        tt["loi_tu"] = bay_gio
+    nguong = NGUONG_BAO_LOI if co_tt else 0
+    if (ngay_lap_tuc or bay_gio - tt["loi_tu"] >= nguong) and bay_gio - tt["lan_bao_loi"] >= NHAC_LAI_LOI:
+        if gui_tin(f"⚠️ <b>Lỗi Bot ĐRL:</b> {html.escape(noi_dung)}"):
+            tt["lan_bao_loi"] = bay_gio
+
+
+def ghi_nhan_het_loi(tt):
+    if tt["loi_tu"]:
+        if tt["lan_bao_loi"]:
+            phut = int((time.time() - tt["loi_tu"]) / 60)
+            gui_tin(f"✅ Bot ĐRL đã hoạt động lại (gián đoạn khoảng {phut} phút).")
+        tt["loi_tu"] = 0.0
+        tt["lan_bao_loi"] = 0.0
+
+
+# ---------------------------------------------------------------- Chương trình chính
+def main():
+    han_chot = time.time() + THOI_GIAN_CHAY
+    tt, co_tt = doc_trang_thai()
+    co_nen = co_tt
+    NGAN_SACH["dang_nhap"] = SO_LAN_DANG_NHAP
+    loi_lien_tiep = 0
+    context = page = None
+    log(f"Bắt đầu phiên chạy. Trạng thái cũ: {'có' if co_tt else 'không có'}")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        try:
+            while time.time() < han_chot:
+                try:
+                    if page is None:
+                        context, page, noi_dung = mo_phien(browser)
+                    else:
+                        noi_dung = tai_trang_danh_sach(page)
+                        if not da_dang_nhap(noi_dung):
+                            log("Phiên đã hết hạn, đăng nhập lại")
+                            dong_context(context)
+                            context = page = None
+                            xoa_phien_da_luu()
+                            continue
+
+                    ds = phan_tich_bang(noi_dung)
+                    loi_lien_tiep = 0
+                    ghi_nhan_het_loi(tt)
+                    xu_ly_thay_doi(ds, tt, co_nen)
+                    co_nen = True
+                    if can_bao_cao(tt) and gui_tin(tao_bao_cao_dinh_ky(ds)):
+                        tt["lan_bao_cuoi"] = time.time()
+                    luu_trang_thai(tt)
+                    log(f"Quét xong: {len(ds)} hoạt động, còn chỗ: {sum(h['con_cho'] for h in ds)}")
+                    time.sleep(max(5, CHU_KY_QUET + random.uniform(-3, 3)))
+
+                except SaiTaiKhoan as e:
+                    log(str(e))
+                    ghi_nhan_loi(tt, co_tt, str(e), ngay_lap_tuc=True)
+                    break
+                except DangNhapThatBai as e:
+                    log(str(e))
+                    ghi_nhan_loi(tt, co_tt, str(e))
+                    break
+                except Exception as e:
+                    loi_lien_tiep += 1
+                    log(f"Lỗi khi quét ({loi_lien_tiep}): {type(e).__name__}: {str(e)[:100]}")
+                    if loi_lien_tiep >= 2 and page is not None:
+                        dong_context(context)           # làm mới trình duyệt, dùng lại cookie đã lưu
+                        context = page = None
+                    if loi_lien_tiep >= 3:
+                        ghi_nhan_loi(tt, co_tt, f"{type(e).__name__}: {str(e)[:100]}")
+                    time.sleep(min(15 * 2 ** min(loi_lien_tiep, 4), 120))
+        finally:
+            try:
+                if context is not None:
+                    luu_phien(context)
+            except Exception:
+                pass
+            try:
+                luu_trang_thai(tt)
+            except Exception as e:
+                log("Không lưu được trạng thái:", type(e).__name__)
+            try:
+                browser.close()
+            except Exception:
+                pass
+    log("Kết thúc phiên chạy")
+
+
+if __name__ == "__main__":
+    main()
