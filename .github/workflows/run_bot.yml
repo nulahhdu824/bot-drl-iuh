@@ -12,8 +12,7 @@ concurrency:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 15
 
     steps:
       - name: Tai code ve may ao
@@ -23,6 +22,16 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
+
+      - name: Khoi phuc trang thai va cookie
+        uses: actions/cache@v4
+        with:
+          path: |
+            trang_thai.json
+            cookies.json
+          key: bot-drl-${{ github.run_id }}
+          restore-keys: |
+            bot-drl-
 
       - name: Cai dat thu vien va trinh duyet
         run: |
@@ -35,11 +44,3 @@ jobs:
           IUH_USER: ${{ secrets.IUH_USER }}
           IUH_PASS: ${{ secrets.IUH_PASS }}
         run: python bot_bao_slot.py
-
-      - name: Luu trang thai va cookie
-        run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          git add trang_thai.json cookies.json 2>/dev/null || true
-          git commit -m "Cap nhat trang thai" || exit 0
-          git push
