@@ -32,7 +32,6 @@ FILE_TRANG_THAI = Path("trang_thai.json")
 FILE_COOKIE = Path("cookies.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
-# Không dùng set_ranges(6) vì gây trả về chuỗi rỗng '' trên model ddddocr mới
 ocr = ddddocr.DdddOcr(show_ad=False)
 
 
@@ -52,6 +51,17 @@ def gui_tin(noi_dung):
         except Exception:
             time.sleep(1)
     return False
+
+
+def lay_html_an_toan(page):
+    """Đợi trang ngừng điều hướng rồi mới lấy HTML để tránh lỗi Page.content"""
+    for _ in range(5):
+        try:
+            page.wait_for_load_state("load", timeout=10000)
+            return page.content()
+        except Exception:
+            time.sleep(0.5)
+    return ""
 
 
 def xu_ly_anh_captcha(img_bytes):
@@ -99,7 +109,7 @@ def dang_nhap_sach(browser):
         )
         page = context.new_page()
         try:
-            page.goto(URL_LOGIN, wait_until="domcontentloaded", timeout=20000)
+            page.goto(URL_LOGIN, wait_until="load", timeout=25000)
             page.wait_for_selector("#frmLogin", timeout=10000)
             page.wait_for_function(
                 "() => { const img = document.querySelector(\"img[src*='captcha']\"); return img && img.complete && img.naturalWidth > 10; }",
@@ -127,11 +137,11 @@ def dang_nhap_sach(browser):
             page.fill("input[name='password']", IUH_PASS)
             page.fill("input[name='security_code']", ma_captcha)
             page.click("input[name='btLogin'], button[name='btLogin']")
-            page.wait_for_load_state("domcontentloaded", timeout=15000)
-            time.sleep(0.8)
+            page.wait_for_load_state("load", timeout=15000)
+            time.sleep(1.2)
 
-            page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=20000)
-            noi_dung = page.content()
+            page.goto(URL_DANH_SACH, wait_until="load", timeout=25000)
+            noi_dung = lay_html_an_toan(page)
             if "Hoạt động(T/gia)" in noi_dung:
                 FILE_COOKIE.write_text(json.dumps(context.cookies()), encoding="utf-8")
                 return context, page, noi_dung
@@ -248,8 +258,8 @@ def main():
         try:
             while time.time() - bat_dau < THOI_GIAN_CHAY:
                 try:
-                    page.goto(URL_DANH_SACH, wait_until="domcontentloaded", timeout=20000)
-                    noi_dung = page.content()
+                    page.goto(URL_DANH_SACH, wait_until="load", timeout=25000)
+                    noi_dung = lay_html_an_toan(page)
                 except Exception:
                     time.sleep(2)
                     continue
