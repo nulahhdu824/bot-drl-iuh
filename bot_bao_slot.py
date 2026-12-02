@@ -468,14 +468,6 @@ def dinh_dang_chi_tiet(dong):
     return "\n".join(ra)
 
 
-def lay_dia_diem(dong):
-    for d in dong or []:
-        m = re.search(r"địa điểm\s*[:：]\s*(.+)", chuan_hoa(d), re.I)
-        if m:
-            return m.group(1).strip()
-    return ""
-
-
 def dinh_dang_thong_so_slot(hd):
     """Hiển thị rõ số slot đã đăng ký, tổng chỉ tiêu và số slot còn trống theo thời gian thực"""
     icon_cho = "🟢" if hd["con_cho"] > 0 else "🔴"
@@ -497,12 +489,19 @@ def tao_bao_cao_dinh_ky(ds, chi_tiet=None):
     if so_hd == 0:
         mo_ta_ds = "<i>Hiện tại không có sự kiện nào trong danh sách.</i>"
     else:
-        danh_sach_chu = "\n".join(
-            f"• {html.escape(h['ten'])}\n   └ {dinh_dang_thong_so_slot(h)}"
-            + (f"\n   📍 {html.escape(lay_dia_diem(chi_tiet.get(h['id'])))}" if lay_dia_diem(chi_tiet.get(h["id"])) else "")
-            for h in ds
-        )
-        mo_ta_ds = f"<i>Danh sách hiện tại:</i>\n{danh_sach_chu}"
+        cac_muc = []
+        for h in ds:
+            dong_ct = dinh_dang_chi_tiet(chi_tiet.get(h["id"]))
+            ct_thut_le = (
+                "\n" + "\n".join(f"   {d}" for d in dong_ct.splitlines())
+                if dong_ct else ""
+            )
+            cac_muc.append(
+                f"• {html.escape(h['ten'])}\n"
+                f"   └ {dinh_dang_thong_so_slot(h)}"
+                f"{ct_thut_le}"
+            )
+        mo_ta_ds = "<i>Danh sách hiện tại:</i>\n" + "\n\n".join(cac_muc)
 
     return (
         f"Em mời anh Đức lụm slot drl ạ\n"
