@@ -32,8 +32,8 @@ FILE_TRANG_THAI = Path("trang_thai.json")
 FILE_COOKIE = Path("cookies.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
+# Không dùng set_ranges(6) vì gây trả về chuỗi rỗng '' trên model ddddocr mới
 ocr = ddddocr.DdddOcr(show_ad=False)
-ocr.set_ranges(6)  # Khóa bộ ký tự 0-9, a-z, A-Z, không đoán ra chữ Hán
 
 
 def gui_tin(noi_dung):
@@ -55,7 +55,7 @@ def gui_tin(noi_dung):
 
 
 def xu_ly_anh_captcha(img_bytes):
-    """Ghép nền trắng, phóng to 2.5x và tăng tương phản vừa đủ (không tẩy mất nét chữ nhạt)"""
+    """Ghép nền trắng, phóng to 2.5x và tăng tương phản chuẩn"""
     im = Image.open(BytesIO(img_bytes)).convert("RGBA")
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
     out = Image.alpha_composite(bg, im).convert("L")
@@ -86,13 +86,13 @@ def trich_xuat_anh_captcha(page):
 
 
 def dang_nhap_sach(browser):
-    """Tạo Context trình duyệt sạch để vượt WAF và đăng nhập nhanh"""
+    """Tạo Context sạch và thử tối đa 25 lần đọc Captcha siêu tốc"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
     ly_do_cuoi = "Không tải được trang đăng nhập"
 
-    for lan in range(1, 16):
+    for lan in range(1, 26):
         context = browser.new_context(
             ignore_https_errors=True,
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -111,7 +111,7 @@ def dang_nhap_sach(browser):
             if not raw_bytes:
                 ly_do_cuoi = "Tường lửa trường tạm ẩn ảnh Captcha"
                 context.close()
-                time.sleep(3)
+                time.sleep(2.5)
                 continue
 
             clean_png = xu_ly_anh_captcha(raw_bytes)
@@ -120,7 +120,7 @@ def dang_nhap_sach(browser):
             if len(ma_captcha) != 5:
                 ly_do_cuoi = f"OCR đọc chưa đủ 5 ký tự: '{raw_text}'"
                 context.close()
-                time.sleep(2)
+                time.sleep(1.5)
                 continue
 
             page.fill("input[name='mssv']", IUH_USER)
@@ -146,9 +146,9 @@ def dang_nhap_sach(browser):
             ly_do_cuoi = f"Lỗi mạng: {str(e)[:100]}"
 
         context.close()
-        time.sleep(2.5)
+        time.sleep(2)
 
-    raise RuntimeError(f"Đăng nhập thất bại sau 15 phiên sạch! Chi tiết: {ly_do_cuoi}")
+    raise RuntimeError(f"Đăng nhập thất bại sau 25 phiên sạch! Chi tiết: {ly_do_cuoi}")
 
 
 def phan_tich_bang(html_text):
