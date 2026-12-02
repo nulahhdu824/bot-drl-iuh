@@ -41,11 +41,10 @@ USER_AGENT = (
 )
 MARKER_BANG = "Hoạt động(T/gia)"
 
-# Biểu tượng cho từng dòng trong hộp thoại "Thông tin ngắn" (khớp theo phần nhãn trước dấu hai chấm)
-BIEU_TUONG = (
-    ("địa điểm", "📍"), ("thời gian", "🕒"), ("thời hạn", "🕒"), ("ngày", "🕒"), ("tập trung", "🕒"),
-    ("đơn vị", "🏢"), ("phụ trách", "☎️"), ("điện thoại", "☎️"), ("liên hệ", "☎️"),
-    ("cộng điểm", "⭐"), ("đối tượng", "👥"), ("hình thức", "🎯"), ("nội dung", "📝"), ("trang phục", "👕"),
+# Chỉ giữ lại các nhãn cần hiển thị gọn trong tin nhắn
+NHAN_CAN_LAY = (
+    (("thời gian", "thời hạn", "ngày", "tập trung"), "🕒"),
+    (("địa điểm",), "📍"),
 )
 SELECTOR_HOP_THOAI = (".modal-body:visible", ".swal2-html-container:visible", "[role='dialog']:visible")
 SO_LAN_LAY_CHI_TIET_TOI_DA = 6   # mỗi hoạt động thử lấy thông tin ngắn tối đa ngần này lần
@@ -128,7 +127,7 @@ def da_dang_nhap(noi_dung):
 
 def doc_thong_bao_loi(html_text):
     soup = BeautifulSoup(html_text or "", "html.parser")
-    for tag in soup.find_all(class_=re.compile(r"alert|error|danger|warning", re.I)):
+    for tag in soup.find_all(class_=re.compile(r"alert|error|danger|warning|msg", re.I)):
         chu = " ".join(chuan_hoa(tag.get_text(" ")).split())
         if chu:
             return chu[:120]
@@ -451,16 +450,20 @@ def cap_nhat_chi_tiet(context, ds, tt):
 
 
 def dinh_dang_chi_tiet(dong):
+    """Chỉ giữ lại đúng 2 dòng Thời gian tổ chức và Địa điểm."""
     ra = []
     for i, d in enumerate(dong or []):
         d = d.strip()
         if i == 0 and d.lower().startswith("thông tin về"):
-            continue                     # dòng tiêu đề lặp lại tên hoạt động
+            continue
         d = d.lstrip("-•*– ").strip()
         if not d:
             continue
         nhan, _, gia_tri = d.partition(":")
-        bt = next((b for k, b in BIEU_TUONG if k in (nhan if gia_tri else d).lower()), "▪️")
+        kiem_tra = (nhan if gia_tri else d).lower()
+        bt = next((b for tu_khoa, b in NHAN_CAN_LAY if any(k in kiem_tra for k in tu_khoa)), None)
+        if not bt:
+            continue
         if gia_tri:
             ra.append(f"{bt} <b>{html.escape(nhan)}:</b>{html.escape(gia_tri)}")
         else:
@@ -493,15 +496,15 @@ def tao_bao_cao_dinh_ky(ds, chi_tiet=None):
         for h in ds:
             dong_ct = dinh_dang_chi_tiet(chi_tiet.get(h["id"]))
             ct_thut_le = (
-                "\n" + "\n".join(f"   {d}" for d in dong_ct.splitlines())
+                "\n\n" + "\n".join(f"   {d}" for d in dong_ct.splitlines())
                 if dong_ct else ""
             )
             cac_muc.append(
-                f"• {html.escape(h['ten'])}\n"
-                f"   └ {dinh_dang_thong_so_slot(h)}"
+                f"- {html.escape(h['ten'])}\n"
+                f"       {dinh_dang_thong_so_slot(h)}"
                 f"{ct_thut_le}"
             )
-        mo_ta_ds = "<i>Danh sách hiện tại:</i>\n" + "\n\n".join(cac_muc)
+        mo_ta_ds = "Danh sách hiện tại:\n" + "\n\n".join(cac_muc)
 
     return (
         f"Em mời anh Đức lụm slot drl ạ\n"
@@ -520,8 +523,8 @@ def tao_tin_hoat_dong(tieu_de, hd, chi_tiet=None):
         f"{tieu_de}\n"
         f"<b>{html.escape(hd['ten'])}</b>\n"
         f"{dinh_dang_thong_so_slot(hd)}\n"
-        + (f"{chi_tiet_chu}\n" if chi_tiet_chu else "")
-        + f"<a href=\"{URL_DANH_SACH}\">Mở trang đăng ký</a>"
+        + (f"\n{chi_tiet_chu}\n" if chi_tiet_chu else "")
+        + f"\n<a href=\"{URL_DANH_SACH}\">Mở trang đăng ký</a>"
     )
 
 
