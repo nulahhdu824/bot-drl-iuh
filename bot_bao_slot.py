@@ -33,7 +33,7 @@ FILE_COOKIE = Path("cookies.json")
 MUI_GIO_VN = timezone(timedelta(hours=7))
 
 ocr = ddddocr.DdddOcr(show_ad=False)
-ocr.set_ranges(6)
+ocr.set_ranges(6)  # Ép chỉ nhận diện 0-9, a-z, A-Z, cấm đoán ra chữ Hán
 
 
 def gui_tin(noi_dung):
@@ -50,11 +50,13 @@ def gui_tin(noi_dung):
 
 
 def xu_ly_anh_captcha(img_bytes):
+    """Ghép nền trắng, phóng to 2.5x, tăng tương phản và lọc nhiễu mờ"""
     im = Image.open(BytesIO(img_bytes)).convert("RGBA")
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
     out = Image.alpha_composite(bg, im).convert("L")
     out = out.resize((int(out.width * 2.5), int(out.height * 2.5)), Image.Resampling.LANCZOS)
     out = ImageEnhance.Contrast(out).enhance(2.5)
+    # Lọc bỏ các đường gạch nhiễu xám nhạt (giữ lại nét chữ đậm)
     out = out.point(lambda p: 255 if p > 180 else p)
     buf = BytesIO()
     out.save(buf, format="PNG")
@@ -62,6 +64,7 @@ def xu_ly_anh_captcha(img_bytes):
 
 
 def trich_xuat_anh_captcha(page):
+    """Lấy ảnh trực tiếp từ thẻ img trên trình duyệt bằng Canvas"""
     data_url = page.evaluate("""() => {
         const img = document.querySelector("img[src*='captcha']");
         if (!img || !img.complete || img.naturalWidth === 0) return "";
@@ -80,6 +83,7 @@ def trich_xuat_anh_captcha(page):
 
 
 def dang_nhap_sach(browser):
+    """Mỗi lần thử tạo một Context trình duyệt sạch hoàn toàn để tránh bị WAF chặn session"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
@@ -178,9 +182,13 @@ def phan_tich_bang(html_text):
 
 
 def dinh_dang_thong_so_slot(hd):
+    """Hiển thị rõ số slot đã đăng ký, tổng chỉ tiêu và số slot còn trống theo thời gian thực"""
     icon_cho = "🟢" if hd["con_cho"] > 0 else "🔴"
     if hd["da_dk"] is not None and hd["tong_slot"] is not None:
-        return f"Đã đăng ký: <b>{hd['da_dk']}/{hd['tong_slot']}</b> | {icon_cho} Còn trống: <b>{hd['con_cho']}</b>"
+        return (
+            f"Đã đăng ký: <b>{hd['da_dk']}/{hd['tong_slot']}</b> | "
+            f"{icon_cho} Còn trống: <b>{hd['con_cho']}</b>"
+        )
     return f"{icon_cho} Còn trống: <b>{hd['con_cho']}</b>"
 
 
