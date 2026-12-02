@@ -25,8 +25,8 @@ URL_BASE = "https://doantn.iuh.edu.vn"
 URL_LOGIN = f"{URL_BASE}/login.html"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
-CHU_KY_QUET = 12          # Quét nhanh mỗi 12 giây
-THOI_GIAN_CHAY = 575      # Trực 9 phút 35 giây mỗi phiên (khớp lịch 10 phút)
+CHU_KY_QUET = 15          # Quét mỗi 15 giây
+THOI_GIAN_CHAY = 560      # Trực 9 phút 20 giây mỗi phiên (khớp lịch 10 phút)
 BAO_CAO_MOI_GIO = 1       # Gửi báo cáo định kỳ mỗi 1 tiếng
 FILE_TRANG_THAI = Path("trang_thai.json")
 FILE_COOKIE = Path("cookies.json")
@@ -54,13 +54,13 @@ def gui_tin(noi_dung):
 
 
 def lay_html_an_toan(page):
-    """Đợi trang ngừng điều hướng rồi mới lấy HTML để tránh lỗi Page.content"""
+    """Đợi trang tải ổn định hoàn toàn rồi mới lấy HTML"""
     for _ in range(5):
         try:
-            page.wait_for_load_state("load", timeout=10000)
+            page.wait_for_load_state("networkidle", timeout=15000)
             return page.content()
         except Exception:
-            time.sleep(0.5)
+            time.sleep(0.8)
     return ""
 
 
@@ -96,32 +96,32 @@ def trich_xuat_anh_captcha(page):
 
 
 def dang_nhap_sach(browser):
-    """Tạo Context sạch và thử tối đa 25 lần đọc Captcha siêu tốc"""
+    """Khôi phục đúng nhịp nghỉ tự nhiên của bản 15:32 để vượt WAF trường"""
     if not IUH_USER or not IUH_PASS:
         raise RuntimeError("Thiếu IUH_USER hoặc IUH_PASS trong GitHub Secrets!")
 
     ly_do_cuoi = "Không tải được trang đăng nhập"
 
-    for lan in range(1, 26):
+    for lan in range(1, 11):
         context = browser.new_context(
             ignore_https_errors=True,
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         )
         page = context.new_page()
         try:
-            page.goto(URL_LOGIN, wait_until="load", timeout=25000)
+            page.goto(URL_LOGIN, wait_until="networkidle", timeout=30000)
             page.wait_for_selector("#frmLogin", timeout=10000)
             page.wait_for_function(
                 "() => { const img = document.querySelector(\"img[src*='captcha']\"); return img && img.complete && img.naturalWidth > 10; }",
                 timeout=10000,
             )
-            time.sleep(0.5)
+            time.sleep(1.0)
 
             raw_bytes = trich_xuat_anh_captcha(page)
             if not raw_bytes:
                 ly_do_cuoi = "Tường lửa trường tạm ẩn ảnh Captcha"
                 context.close()
-                time.sleep(2.5)
+                time.sleep(5)
                 continue
 
             clean_png = xu_ly_anh_captcha(raw_bytes)
@@ -130,17 +130,21 @@ def dang_nhap_sach(browser):
             if len(ma_captcha) != 5:
                 ly_do_cuoi = f"OCR đọc chưa đủ 5 ký tự: '{raw_text}'"
                 context.close()
-                time.sleep(1.5)
+                time.sleep(3)
                 continue
 
+            # Giả lập tốc độ gõ tự nhiên để không bị WAF chặn
             page.fill("input[name='mssv']", IUH_USER)
+            time.sleep(0.3)
             page.fill("input[name='password']", IUH_PASS)
+            time.sleep(0.3)
             page.fill("input[name='security_code']", ma_captcha)
+            time.sleep(0.4)
             page.click("input[name='btLogin'], button[name='btLogin']")
-            page.wait_for_load_state("load", timeout=15000)
-            time.sleep(1.2)
+            page.wait_for_load_state("networkidle", timeout=20000)
+            time.sleep(1.0)
 
-            page.goto(URL_DANH_SACH, wait_until="load", timeout=25000)
+            page.goto(URL_DANH_SACH, wait_until="networkidle", timeout=25000)
             noi_dung = lay_html_an_toan(page)
             if "Hoạt động(T/gia)" in noi_dung:
                 FILE_COOKIE.write_text(json.dumps(context.cookies()), encoding="utf-8")
@@ -156,9 +160,9 @@ def dang_nhap_sach(browser):
             ly_do_cuoi = f"Lỗi mạng: {str(e)[:100]}"
 
         context.close()
-        time.sleep(2)
+        time.sleep(5)
 
-    raise RuntimeError(f"Đăng nhập thất bại sau 25 phiên sạch! Chi tiết: {ly_do_cuoi}")
+    raise RuntimeError(f"Đăng nhập thất bại sau 10 phiên sạch! Chi tiết: {ly_do_cuoi}")
 
 
 def phan_tich_bang(html_text):
@@ -235,92 +239,4 @@ def main():
     try:
         du_lieu = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
         trang_thai = du_lieu.get("hoat_dong", du_lieu) if isinstance(du_lieu, dict) else {}
-        lan_bao_cuoi = float(du_lieu.get("lan_bao_cuoi", 0)) if isinstance(du_lieu, dict) else 0.0
-    except Exception:
-        trang_thai = {}
-        lan_bao_cuoi = 0.0
-
-    bat_dau = time.time()
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(
-            ignore_https_errors=True,
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        )
-        if FILE_COOKIE.exists():
-            try:
-                context.add_cookies(json.loads(FILE_COOKIE.read_text(encoding="utf-8")))
-            except Exception:
-                pass
-        page = context.new_page()
-
-        try:
-            while time.time() - bat_dau < THOI_GIAN_CHAY:
-                try:
-                    page.goto(URL_DANH_SACH, wait_until="load", timeout=25000)
-                    noi_dung = lay_html_an_toan(page)
-                except Exception:
-                    time.sleep(2)
-                    continue
-
-                if "Hoạt động(T/gia)" not in noi_dung:
-                    context.close()
-                    context, page, noi_dung = dang_nhap_sach(browser)
-
-                ds = phan_tich_bang(noi_dung)
-                moi = {}
-                for hd in ds:
-                    truoc = trang_thai.get(hd["id"])
-                    tieu_de = None
-                    if truoc is None:
-                        tieu_de = "🆕 <b>IUH ĐRL — HOẠT ĐỘNG MỚI</b>"
-                    elif truoc <= 0 < hd["con_cho"]:
-                        tieu_de = "🟢 <b>IUH ĐRL — VỪA CÓ SLOT TRỐNG</b>"
-                    elif hd["con_cho"] - truoc >= 3:
-                        tieu_de = "🔥 <b>IUH ĐRL — VỪA NỚI THÊM SLOT</b>"
-
-                    if tieu_de:
-                        tin = (
-                            f"{tieu_de}\n\n"
-                            f"📌 {html.escape(hd['ten'])}\n\n"
-                            f"📊 {dinh_dang_thong_so_slot(hd)}\n\n"
-                            f"👉 <a href='{URL_DANH_SACH}'>Bấm vào đây để đăng ký ngay</a>"
-                        )
-                        if gui_tin(tin):
-                            moi[hd["id"]] = hd["con_cho"]
-                        else:
-                            if truoc is not None:
-                                moi[hd["id"]] = truoc
-                    else:
-                        moi[hd["id"]] = hd["con_cho"]
-
-                trang_thai = moi
-
-                hien_tai = time.time()
-                if hien_tai - lan_bao_cuoi >= BAO_CAO_MOI_GIO * 3600:
-                    if gui_tin(tao_bao_cao_dinh_ky(ds)):
-                        lan_bao_cuoi = hien_tai
-
-                FILE_TRANG_THAI.write_text(
-                    json.dumps(
-                        {"hoat_dong": trang_thai, "lan_bao_cuoi": lan_bao_cuoi},
-                        ensure_ascii=False,
-                        indent=2,
-                    ),
-                    encoding="utf-8",
-                )
-
-                time.sleep(CHU_KY_QUET + random.uniform(0, 2))
-        except Exception as e:
-            gui_tin(f"⚠️ <b>Lỗi Bot ĐRL:</b> {e}")
-        finally:
-            try:
-                context.close()
-            except Exception:
-                pass
-            browser.close()
-
-
-if __name__ == "__main__":
-    main()
+        lan_bao_cuoi =
