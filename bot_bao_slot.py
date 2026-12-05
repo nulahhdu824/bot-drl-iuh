@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import html
 import json
 import os
@@ -48,6 +49,8 @@ NHAN_CAN_LAY = (
 )
 SELECTOR_HOP_THOAI = (".modal-body:visible", ".swal2-html-container:visible", "[role='dialog']:visible")
 SO_LAN_LAY_CHI_TIET_TOI_DA = 6   # mỗi hoạt động thử lấy thông tin ngắn tối đa ngần này lần
+THOI_GIAN_CAP_NHAT_TIN = 24 * 3600   # Tin đã gửi được tự sửa theo số liệu mới trong ngần này giây
+KHOA_BAO_CAO = "__bao_cao__"
 
 ocr = ddddocr.DdddOcr(show_ad=False)
 NGAN_SACH = {"dang_nhap": SO_LAN_DANG_NHAP}
@@ -70,10 +73,18 @@ def log(*args):
 
 
 # ---------------------------------------------------------------- Telegram
-def gui_tin(noi_dung):
-    """Gửi tin nhắn Telegram và trả về True nếu gửi thành công"""
+def cat_ngan(noi_dung, gioi_han=4000):
+    """Telegram chỉ cho tối đa 4096 ký tự một tin."""
+    if len(noi_dung) <= gioi_han:
+        return noi_dung
+    return noi_dung[:gioi_han].rsplit("\n", 1)[0] + "\n…"
+
+
+def gui_tin_id(noi_dung):
+    """Gửi tin nhắn Telegram. Thành công trả về message_id, thất bại trả về None."""
     if not BOT_TOKEN:
-        return False
+        return None
+    noi_dung = cat_ngan(noi_dung)
     for lan in range(3):
         try:
             res = requests.post(
@@ -82,7 +93,10 @@ def gui_tin(noi_dung):
                 timeout=15,
             )
             if res.status_code == 200:
-                return True
+                try:
+                    return int(res.json()["result"]["message_id"])
+                except Exception:
+                    return 0            # gửi được nhưng không đọc được mã tin (sẽ không tự sửa được)
             if res.status_code == 429:
                 try:
                     cho = int(res.json().get("parameters", {}).get("retry_after", 3))
@@ -95,7 +109,47 @@ def gui_tin(noi_dung):
             # Không in nguyên lỗi vì trong đó có token
             log("Telegram lỗi:", type(e).__name__)
         time.sleep(1 + lan)
-    return False
+    return None
+
+
+def gui_tin(noi_dung):
+    """Gửi tin nhắn Telegram và trả về True nếu gửi thành công"""
+    return gui_tin_id(noi_dung) is not None
+
+
+def sua_tin(message_id, noi_dung):
+    """Sửa nội dung một tin đã gửi. Trả về 'ok', 'gone' (tin không còn/không sửa được nữa) hoặc 'loi' (thử lại lần quét sau)."""
+    if not BOT_TOKEN:
+        return "loi"
+    try:
+        res = requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageText",
+            json={"chat_id": CHAT_ID, "message_id": message_id, "text": cat_ngan(noi_dung),
+                  "parse_mode": "HTML", "disable_web_page_preview": True},
+            timeout=15,
+        )
+    except Exception as e:
+        log("Telegram lỗi khi sửa tin:", type(e).__name__)
+        return "loi"
+    if res.status_code == 200:
+        return "ok"
+    try:
+        mo_ta = str(res.json().get("description", ""))
+    except Exception:
+        mo_ta = ""
+    thap = mo_ta.lower()
+    if res.status_code == 400:
+        if "not modified" in thap:
+            return "ok"
+        if "not found" in thap or "can't be edited" in thap or "message_id_invalid" in thap:
+            return "gone"
+    if res.status_code == 429:
+        try:
+            time.sleep(min(int(res.json().get("parameters", {}).get("retry_after", 3)), 5))
+        except Exception:
+            pass
+    log("Telegram từ chối sửa tin:", res.status_code, mo_ta[:80])
+    return "loi"
 
 
 # ---------------------------------------------------------------- Trang web
@@ -482,12 +536,13 @@ def dinh_dang_thong_so_slot(hd):
     return f"{icon_cho} Còn trống: <b>{hd['con_cho']}</b>"
 
 
-def tao_bao_cao_dinh_ky(ds, chi_tiet=None):
+def tao_bao_cao_dinh_ky(ds, chi_tiet=None, gio_gui=None, cap_nhat_luc=None):
     chi_tiet = chi_tiet or {}
     so_hd = len(ds)
     tong_cho = sum(h["con_cho"] for h in ds)
     icon_cho = "🟢" if tong_cho > 0 else "🔴"
-    gio_vn = datetime.now(MUI_GIO_VN)
+    gio_vn = gio_gui or datetime.now(MUI_GIO_VN)
+    dong_cap_nhat = f"\n🔄 Cập nhật lúc {cap_nhat_luc:%H:%M:%S}" if cap_nhat_luc else ""
 
     if so_hd == 0:
         mo_ta_ds = "<i>Hiện tại không có sự kiện nào trong danh sách.</i>"
@@ -509,7 +564,7 @@ def tao_bao_cao_dinh_ky(ds, chi_tiet=None):
     return (
         f"Em mời anh Đức lụm slot drl ạ\n"
         f"📊 <b>IUH ĐRL — BÁO CÁO ĐỊNH KỲ</b> <i>({BAO_CAO_MOI_GIO} tiếng / lần)</i>\n\n"
-        f"⏰ {gio_vn:%H:%M • %d/%m/%Y}\n\n"
+        f"⏰ {gio_vn:%H:%M • %d/%m/%Y}{dong_cap_nhat}\n\n"
         f"🟢 Bot hoạt động bình thường • Quét mỗi {CHU_KY_QUET}s\n\n"
         f"📋 <b>{so_hd} hoạt động</b> | {icon_cho} <b>Tổng còn trống: {tong_cho}</b>\n\n"
         f"{mo_ta_ds}\n\n"
@@ -517,13 +572,16 @@ def tao_bao_cao_dinh_ky(ds, chi_tiet=None):
     )
 
 
-def tao_tin_hoat_dong(tieu_de, hd, chi_tiet=None):
+def tao_tin_hoat_dong(tieu_de, hd, chi_tiet=None, loai="slot", cap_nhat_luc=None):
+    if loai == "slot" and hd["con_cho"] <= 0:
+        tieu_de = "🔴 <b>Slot đã hết</b>"        # có người đăng ký mất slot: tin tự đổi sang đỏ
     chi_tiet_chu = dinh_dang_chi_tiet(chi_tiet)
     return (
         f"{tieu_de}\n"
         f"<b>{html.escape(hd['ten'])}</b>\n"
         f"{dinh_dang_thong_so_slot(hd)}\n"
         + (f"\n{chi_tiet_chu}\n" if chi_tiet_chu else "")
+        + (f"\n🔄 <i>Cập nhật lúc {cap_nhat_luc:%H:%M:%S}</i>\n" if cap_nhat_luc else "")
         + f"\n<a href=\"{URL_DANH_SACH}\">Mở trang đăng ký</a>"
     )
 
@@ -532,7 +590,7 @@ def tao_tin_hoat_dong(tieu_de, hd, chi_tiet=None):
 def doc_trang_thai():
     """Trả về (trạng thái, có_đọc_được_file). Hiểu cả định dạng file cũ."""
     tt = {"hoat_dong": {}, "lan_bao_cuoi": 0.0, "loi_tu": 0.0, "lan_bao_loi": 0.0,
-          "chi_tiet": {}, "chi_tiet_thu": {}, "chi_tiet_so_lan": {}}
+          "chi_tiet": {}, "chi_tiet_thu": {}, "chi_tiet_so_lan": {}, "tin_song": {}}
     try:
         du_lieu = json.loads(FILE_TRANG_THAI.read_text(encoding="utf-8"))
     except Exception:
@@ -541,7 +599,7 @@ def doc_trang_thai():
         return tt, False
     if isinstance(du_lieu.get("hoat_dong"), dict):
         tt["hoat_dong"] = du_lieu["hoat_dong"]
-        for k in ("chi_tiet", "chi_tiet_thu", "chi_tiet_so_lan"):
+        for k in ("chi_tiet", "chi_tiet_thu", "chi_tiet_so_lan", "tin_song"):
             if isinstance(du_lieu.get(k), dict):
                 tt[k] = du_lieu[k]
         for k in ("lan_bao_cuoi", "loi_tu", "lan_bao_loi"):
@@ -557,7 +615,7 @@ def doc_trang_thai():
 def luu_trang_thai(tt):
     if len(tt["hoat_dong"]) > 300:
         tt["hoat_dong"] = dict(list(tt["hoat_dong"].items())[-300:])
-    for k in ("chi_tiet", "chi_tiet_thu", "chi_tiet_so_lan"):
+    for k in ("chi_tiet", "chi_tiet_thu", "chi_tiet_so_lan", "tin_song"):
         if len(tt[k]) > 100:
             tt[k] = dict(list(tt[k].items())[-100:])
     tam = FILE_TRANG_THAI.with_suffix(".tmp")
@@ -573,18 +631,69 @@ def xu_ly_thay_doi(ds, tt, co_nen):
         truoc = cu.get(hd["id"])
         if isinstance(truoc, dict):
             truoc = truoc.get("con_cho")
-        tieu_de = None
+        tieu_de = loai = None
         if truoc is None:
             if co_nen:
-                tieu_de = "🆕 <b>Hoạt động mới</b>"
+                tieu_de, loai = "🆕 <b>Hoạt động mới</b>", "moi"
             elif hd["con_cho"] > 0:
-                tieu_de = "🟢 <b>Đang có slot trống</b>"
+                tieu_de, loai = "🟢 <b>Đang có slot trống</b>", "slot"
         elif truoc <= 0 < hd["con_cho"]:
-            tieu_de = "🟢 <b>Vừa có slot trống</b>"
+            tieu_de, loai = "🟢 <b>Vừa có slot trống</b>", "slot"
 
-        if tieu_de and not gui_tin(tao_tin_hoat_dong(tieu_de, hd, tt["chi_tiet"].get(hd["id"]))):
-            continue                       # gửi lỗi: giữ trạng thái cũ để lần quét sau báo lại
+        if tieu_de:
+            bay_gio = time.time()
+            noi_dung = tao_tin_hoat_dong(tieu_de, hd, tt["chi_tiet"].get(hd["id"]), loai=loai)
+            mid = gui_tin_id(noi_dung)
+            if mid is None:
+                continue                   # gửi lỗi: giữ trạng thái cũ để lần quét sau báo lại
+            if mid:
+                theo_doi_tin(tt, hd["id"], mid, loai, tieu_de, noi_dung, bay_gio, hd["id"])
         cu[hd["id"]] = hd["con_cho"]
+
+
+# ---------------------------------------------------------------- Tin nhắn tự cập nhật số liệu
+def dau_vet(noi_dung):
+    return hashlib.md5(noi_dung.encode("utf-8")).hexdigest()
+
+
+def theo_doi_tin(tt, khoa, message_id, loai, tieu_de, noi_dung, thoi_diem, id_hd=None):
+    """Nhớ tin vừa gửi để các lần quét sau sửa số liệu ngay trong tin đó. Tin mới thay thế tin cũ cùng khóa."""
+    tt["tin_song"][khoa] = {
+        "mid": message_id, "loai": loai, "tieu_de": tieu_de, "id": id_hd,
+        "t": thoi_diem, "sig": dau_vet(noi_dung),
+    }
+
+
+def dung_lai_tin(m, ds, tt, cap_nhat_luc=None):
+    """Dựng lại nội dung tin theo số liệu mới nhất. Trả về None nếu không còn dữ liệu để dựng."""
+    if m["loai"] == "bao_cao":
+        return tao_bao_cao_dinh_ky(ds, tt["chi_tiet"], gio_gui=datetime.fromtimestamp(m["t"], MUI_GIO_VN),
+                                   cap_nhat_luc=cap_nhat_luc)
+    hd = next((h for h in ds if h["id"] == m.get("id")), None)
+    if hd is None:
+        return None
+    return tao_tin_hoat_dong(m["tieu_de"], hd, tt["chi_tiet"].get(hd["id"]), loai=m["loai"], cap_nhat_luc=cap_nhat_luc)
+
+
+def cap_nhat_tin_song(ds, tt):
+    """Số liệu đổi (ví dụ 249/250 -> 250/250) thì sửa thẳng vào tin đã gửi, không gửi tin mới."""
+    bay_gio = time.time()
+    for khoa, m in list(tt["tin_song"].items()):
+        try:
+            if bay_gio - m["t"] > THOI_GIAN_CAP_NHAT_TIN:
+                del tt["tin_song"][khoa]
+                continue
+            hien_tai = dung_lai_tin(m, ds, tt)
+            if hien_tai is None or dau_vet(hien_tai) == m["sig"]:
+                continue
+            ket_qua = sua_tin(m["mid"], dung_lai_tin(m, ds, tt, datetime.now(MUI_GIO_VN)))
+            if ket_qua == "ok":
+                m["sig"] = dau_vet(hien_tai)
+                log(f"Đã cập nhật số liệu trong tin: {khoa[:40]}")
+            elif ket_qua == "gone":
+                del tt["tin_song"][khoa]
+        except Exception as e:
+            log("Lỗi khi cập nhật tin:", type(e).__name__, str(e)[:80])
 
 
 def can_bao_cao(tt):
@@ -648,8 +757,16 @@ def main():
                     xu_ly_thay_doi(ds, tt, co_nen)
                     co_nen = True
                     cap_nhat_chi_tiet(context, ds, tt)
-                    if can_bao_cao(tt) and gui_tin(tao_bao_cao_dinh_ky(ds, tt["chi_tiet"])):
-                        tt["lan_bao_cuoi"] = time.time()
+                    if can_bao_cao(tt):
+                        bay_gio = time.time()
+                        noi_dung_bc = tao_bao_cao_dinh_ky(ds, tt["chi_tiet"],
+                                                          gio_gui=datetime.fromtimestamp(bay_gio, MUI_GIO_VN))
+                        mid_bc = gui_tin_id(noi_dung_bc)
+                        if mid_bc is not None:
+                            tt["lan_bao_cuoi"] = bay_gio
+                            if mid_bc:
+                                theo_doi_tin(tt, KHOA_BAO_CAO, mid_bc, "bao_cao", "", noi_dung_bc, bay_gio)
+                    cap_nhat_tin_song(ds, tt)
                     luu_trang_thai(tt)
                     log(f"Quét xong: {len(ds)} hoạt động, còn chỗ: {sum(h['con_cho'] for h in ds)}")
                     time.sleep(max(5, CHU_KY_QUET + random.uniform(-3, 3)))
