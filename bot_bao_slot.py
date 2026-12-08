@@ -696,10 +696,23 @@ def cap_nhat_tin_song(ds, tt):
             log("Lỗi khi cập nhật tin:", type(e).__name__, str(e)[:80])
 
 
+def moc_gio_hien_tai():
+    """Mốc giờ tròn gần nhất đã qua (giờ VN), ví dụ đang 07:03 thì trả về 07:00."""
+    bay_gio = datetime.now(MUI_GIO_VN).replace(minute=0, second=0, microsecond=0)
+    bay_gio = bay_gio.replace(hour=bay_gio.hour - bay_gio.hour % BAO_CAO_MOI_GIO)
+    return bay_gio
+
+
+def giay_den_moc_tiep():
+    """Số giây còn lại tới mốc báo cáo kế tiếp."""
+    moc_tiep = moc_gio_hien_tai() + timedelta(hours=BAO_CAO_MOI_GIO)
+    return (moc_tiep - datetime.now(MUI_GIO_VN)).total_seconds()
+
+
 def can_bao_cao(tt):
-    gio = BAO_CAO_MOI_GIO * 3600
+    """Báo cáo đúng các mốc giờ tròn (6h, 7h, 8h...). Mốc nào chưa báo thì báo ngay ở lần quét đầu tiên sau mốc đó."""
     if tt["lan_bao_cuoi"] > 0:
-        return time.time() - tt["lan_bao_cuoi"] >= gio - 300
+        return tt["lan_bao_cuoi"] < moc_gio_hien_tai().timestamp()
     # Chưa có mốc (file trạng thái mất hoặc chạy lần đầu): chỉ báo ở 10 phút đầu mỗi giờ
     return datetime.now(MUI_GIO_VN).minute < 10
 
@@ -769,7 +782,13 @@ def main():
                     cap_nhat_tin_song(ds, tt)
                     luu_trang_thai(tt)
                     log(f"Quét xong: {len(ds)} hoạt động, còn chỗ: {sum(h['con_cho'] for h in ds)}")
-                    time.sleep(max(5, CHU_KY_QUET + random.uniform(-3, 3)))
+                    cho = max(5, CHU_KY_QUET + random.uniform(-3, 3))
+                    den_moc = giay_den_moc_tiep()
+                    if den_moc < cho:                      # sắp tới giờ tròn: ngủ vừa đủ để quét ngay sau mốc
+                        cho = den_moc + 1
+                    elif 0 < den_moc - (han_chot - time.time()) <= 90:
+                        han_chot = time.time() + den_moc + 30   # mốc giờ ngay sau khi hết phiên: kéo dài phiên để kịp báo
+                    time.sleep(cho)
 
                 except SaiTaiKhoan as e:
                     log(str(e))
