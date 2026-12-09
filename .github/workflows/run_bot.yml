@@ -5,6 +5,7 @@ on:
   schedule:
     - cron: '*/10 * * * *'
 
+# Chỉ 1 phiên chạy tại một thời điểm; phiên mới đứng chờ và chạy ngay khi phiên cũ kết thúc
 concurrency:
   group: bot-drl-iuh-group
   cancel-in-progress: false
@@ -12,18 +13,15 @@ concurrency:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 355
     steps:
-      - name: Tai code ve may ao
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Cai dat Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: Khoi phuc trang thai va cookie
+      - name: Khôi phục trạng thái và phiên đăng nhập
         uses: actions/cache@v4
         with:
           path: |
@@ -33,12 +31,12 @@ jobs:
           restore-keys: |
             bot-drl-
 
-      - name: Cai dat thu vien va trinh duyet
+      - name: Cài thư viện
         run: |
           pip install requests beautifulsoup4 ddddocr "pillow<10.0.0" playwright
           playwright install chromium
 
-      - name: Chay Bot quet slot
+      - name: Chạy bot
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           IUH_USER: ${{ secrets.IUH_USER }}
