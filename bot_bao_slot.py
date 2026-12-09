@@ -28,7 +28,7 @@ URL_LOGIN = f"{URL_BASE}/login.html"
 URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây (có lệch ngẫu nhiên +-3s)
-THOI_GIAN_CHAY = 560      # Trực 9 phút 20 giây mỗi phiên (khớp lịch 10 phút)
+THOI_GIAN_CHAY = 340 * 60   # Mỗi phiên trực ~5 giờ 40 phút (GitHub cho tối đa 6 giờ), phiên sau nối tiếp ngay
 BAO_CAO_MOI_GIO = 1       # Gửi báo cáo định kỳ mỗi 1 tiếng
 SO_LAN_DANG_NHAP = 6      # Tổng số lần thử đăng nhập tối đa trong MỘT lần chạy
 NGUONG_BAO_LOI = 25 * 60  # Lỗi kéo dài quá 25 phút mới báo Telegram
@@ -80,8 +80,9 @@ def cat_ngan(noi_dung, gioi_han=4000):
     return noi_dung[:gioi_han].rsplit("\n", 1)[0] + "\n…"
 
 
-def gui_tin_id(noi_dung):
-    """Gửi tin nhắn Telegram. Thành công trả về message_id, thất bại trả về None."""
+def gui_tin_id(noi_dung, im_lang=False):
+    """Gửi tin nhắn Telegram. Thành công trả về message_id, thất bại trả về None.
+    im_lang=True: tin vẫn hiện trong chat nhưng không phát chuông (dùng cho báo cáo định kỳ)."""
     if not BOT_TOKEN:
         return None
     noi_dung = cat_ngan(noi_dung)
@@ -89,7 +90,8 @@ def gui_tin_id(noi_dung):
         try:
             res = requests.post(
                 f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-                json={"chat_id": CHAT_ID, "text": noi_dung, "parse_mode": "HTML", "disable_web_page_preview": True},
+                json={"chat_id": CHAT_ID, "text": noi_dung, "parse_mode": "HTML", "disable_web_page_preview": True,
+                      "disable_notification": bool(im_lang)},
                 timeout=15,
             )
             if res.status_code == 200:
@@ -774,7 +776,7 @@ def main():
                         bay_gio = time.time()
                         noi_dung_bc = tao_bao_cao_dinh_ky(ds, tt["chi_tiet"],
                                                           gio_gui=datetime.fromtimestamp(bay_gio, MUI_GIO_VN))
-                        mid_bc = gui_tin_id(noi_dung_bc)
+                        mid_bc = gui_tin_id(noi_dung_bc, im_lang=True)
                         if mid_bc is not None:
                             tt["lan_bao_cuoi"] = bay_gio
                             if mid_bc:
