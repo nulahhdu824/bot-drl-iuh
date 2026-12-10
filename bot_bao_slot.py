@@ -29,7 +29,8 @@ URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây (có lệch ngẫu nhiên +-3s)
 THOI_GIAN_CHAY = 340 * 60   # Mỗi phiên trực ~5 giờ 40 phút (GitHub cho tối đa 6 giờ), phiên sau nối tiếp ngay
-BAO_CAO_MOI_GIO = 1       # Gửi báo cáo định kỳ mỗi 1 tiếng
+BAO_CAO_LUC = (23, 59)    # Báo cáo định kỳ 1 lần mỗi ngày vào 23:59 (giờ VN)
+BAO_CAO_TRE_TOI_DA = 3 * 3600   # Lỡ mốc 23:59 (bot gián đoạn) thì báo bù, nhưng quá 3 tiếng thì bỏ
 SO_LAN_DANG_NHAP = 6      # Tổng số lần thử đăng nhập tối đa trong MỘT lần chạy
 NGUONG_BAO_LOI = 25 * 60  # Lỗi kéo dài quá 25 phút mới báo Telegram
 NHAC_LAI_LOI = 3 * 3600   # Lỗi vẫn còn thì 3 tiếng nhắc lại 1 lần
@@ -565,7 +566,7 @@ def tao_bao_cao_dinh_ky(ds, chi_tiet=None, gio_gui=None, cap_nhat_luc=None):
 
     return (
         f"Em mời anh Đức lụm slot drl ạ\n"
-        f"📊 <b>IUH ĐRL — BÁO CÁO ĐỊNH KỲ</b> <i>({BAO_CAO_MOI_GIO} tiếng / lần)</i>\n\n"
+        f"📊 <b>IUH ĐRL — BÁO CÁO ĐỊNH KỲ</b> <i>(cuối ngày {BAO_CAO_LUC[0]:02d}:{BAO_CAO_LUC[1]:02d})</i>\n\n"
         f"⏰ {gio_vn:%H:%M • %d/%m/%Y}{dong_cap_nhat}\n\n"
         f"🟢 Bot hoạt động bình thường • Quét mỗi {CHU_KY_QUET}s\n\n"
         f"📋 <b>{so_hd} hoạt động</b> | {icon_cho} <b>Tổng còn trống: {tong_cho}</b>\n\n"
@@ -698,25 +699,30 @@ def cap_nhat_tin_song(ds, tt):
             log("Lỗi khi cập nhật tin:", type(e).__name__, str(e)[:80])
 
 
-def moc_gio_hien_tai():
-    """Mốc giờ tròn gần nhất đã qua (giờ VN), ví dụ đang 07:03 thì trả về 07:00."""
-    bay_gio = datetime.now(MUI_GIO_VN).replace(minute=0, second=0, microsecond=0)
-    bay_gio = bay_gio.replace(hour=bay_gio.hour - bay_gio.hour % BAO_CAO_MOI_GIO)
-    return bay_gio
+def moc_bao_cao_gan_nhat():
+    """Mốc báo cáo (23:59 giờ VN) gần nhất đã qua."""
+    bay_gio = datetime.now(MUI_GIO_VN)
+    moc = bay_gio.replace(hour=BAO_CAO_LUC[0], minute=BAO_CAO_LUC[1], second=0, microsecond=0)
+    if moc > bay_gio:
+        moc -= timedelta(days=1)
+    return moc
 
 
 def giay_den_moc_tiep():
     """Số giây còn lại tới mốc báo cáo kế tiếp."""
-    moc_tiep = moc_gio_hien_tai() + timedelta(hours=BAO_CAO_MOI_GIO)
+    moc_tiep = moc_bao_cao_gan_nhat() + timedelta(days=1)
     return (moc_tiep - datetime.now(MUI_GIO_VN)).total_seconds()
 
 
 def can_bao_cao(tt):
-    """Báo cáo đúng các mốc giờ tròn (6h, 7h, 8h...). Mốc nào chưa báo thì báo ngay ở lần quét đầu tiên sau mốc đó."""
+    """Mỗi ngày báo cáo 1 lần vào 23:59. Mốc nào chưa báo thì báo ở lần quét đầu tiên sau mốc đó (trễ quá 3 tiếng thì bỏ)."""
+    moc = moc_bao_cao_gan_nhat()
+    tre = datetime.now(MUI_GIO_VN).timestamp() - moc.timestamp()
+    if tre > BAO_CAO_TRE_TOI_DA:
+        return False
     if tt["lan_bao_cuoi"] > 0:
-        return tt["lan_bao_cuoi"] < moc_gio_hien_tai().timestamp()
-    # Chưa có mốc (file trạng thái mất hoặc chạy lần đầu): chỉ báo ở 10 phút đầu mỗi giờ
-    return datetime.now(MUI_GIO_VN).minute < 10
+        return tt["lan_bao_cuoi"] < moc.timestamp()
+    return tre < 600     # chưa có mốc (file trạng thái mất hoặc chạy lần đầu): chỉ báo nếu đang đúng giờ
 
 
 def ghi_nhan_loi(tt, co_tt, noi_dung, ngay_lap_tuc=False):
