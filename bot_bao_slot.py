@@ -29,7 +29,6 @@ URL_DANH_SACH = f"{URL_BASE}/doanvien.html@211@Tra-cuu"
 
 CHU_KY_QUET = 15          # Quét mỗi 15 giây (có lệch ngẫu nhiên +-3s)
 THOI_GIAN_CHAY = 340 * 60   # Mỗi phiên trực ~5 giờ 40 phút (GitHub cho tối đa 6 giờ), phiên sau nối tiếp ngay
-BAO_CAO_DINH_KY = False   # False: không gửi báo cáo định kỳ, chỉ báo khi có hoạt động mới / slot trống (đổi True để bật lại)
 BAO_CAO_MOI_GIO = 1       # Gửi báo cáo định kỳ mỗi 1 tiếng
 SO_LAN_DANG_NHAP = 6      # Tổng số lần thử đăng nhập tối đa trong MỘT lần chạy
 NGUONG_BAO_LOI = 25 * 60  # Lỗi kéo dài quá 25 phút mới báo Telegram
@@ -683,7 +682,7 @@ def cap_nhat_tin_song(ds, tt):
     bay_gio = time.time()
     for khoa, m in list(tt["tin_song"].items()):
         try:
-            if bay_gio - m["t"] > THOI_GIAN_CAP_NHAT_TIN or (m["loai"] == "bao_cao" and not BAO_CAO_DINH_KY):
+            if bay_gio - m["t"] > THOI_GIAN_CAP_NHAT_TIN:
                 del tt["tin_song"][khoa]
                 continue
             hien_tai = dung_lai_tin(m, ds, tt)
@@ -773,7 +772,7 @@ def main():
                     xu_ly_thay_doi(ds, tt, co_nen)
                     co_nen = True
                     cap_nhat_chi_tiet(context, ds, tt)
-                    if BAO_CAO_DINH_KY and can_bao_cao(tt):
+                    if can_bao_cao(tt):
                         bay_gio = time.time()
                         noi_dung_bc = tao_bao_cao_dinh_ky(ds, tt["chi_tiet"],
                                                           gio_gui=datetime.fromtimestamp(bay_gio, MUI_GIO_VN))
